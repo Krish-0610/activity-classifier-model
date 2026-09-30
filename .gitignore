@@ -1,6 +1,8 @@
 /data
 /artifacts
+/artifacts_v1
 __pycache__/
 .pytest_cache/
 .test_tmp/
+.venv/
 
