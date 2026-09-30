@@ -1,184 +1,124 @@
-"""Train and evaluate EMG-ActivityNet with leakage-safe trial folds."""
+"""CLI and backward-compatible training entry points for v1 experiments."""
 
 from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
-from typing import Callable
 
-import numpy as np
-
-from .data import combine_windows, load_dataset, make_windows
-from .features import extract_features
-from .models import CNNBundle, fit_cnn, make_random_forest, predict_cnn_proba, set_seed
-
-
-def _sklearn_metrics():
-    try:
-        from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
-    except ImportError as error:
-        raise ImportError("Install project dependencies first: python -m pip install -r requirements.txt") from error
-    return accuracy_score, classification_report, confusion_matrix, f1_score
+from .data import combine_windows, load_dataset, make_windows, resample_recording
+from .experiment import (
+    MODEL_NAMES,
+    ExperimentConfig,
+    rejection_threshold,
+    run_experiment,
+)
 
 
-def _json_default(value):
-    if isinstance(value, (np.integer, np.floating)):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    raise TypeError(f"Cannot serialize {type(value)!r}")
-
-
-def prepare_windows(data_dir: str | Path, window_seconds: float, hop_seconds: float):
+def prepare_windows(data_dir, window_seconds=1.0, hop_seconds=0.5):
     recordings = load_dataset(data_dir)
-    sample_rates = np.array([recording.sample_rate_hz for recording in recordings])
-    if not np.allclose(sample_rates, sample_rates[0], rtol=0.01):
-        raise ValueError("Recordings have inconsistent sample rates; resampling is required before training")
-    windows = combine_windows([make_windows(item, window_seconds, hop_seconds) for item in recordings])
-    return recordings, windows, float(np.median(sample_rates))
-
-
-def _metrics(y_true: np.ndarray, y_pred: np.ndarray, class_names: list[str]) -> dict:
-    accuracy_score, classification_report, confusion_matrix, f1_score = _sklearn_metrics()
-    return {
-        "accuracy": float(accuracy_score(y_true, y_pred)),
-        "macro_f1": float(f1_score(y_true, y_pred, average="macro")),
-        "confusion_matrix": confusion_matrix(y_true, y_pred, labels=np.arange(len(class_names))).tolist(),
-        "classification_report": classification_report(
-            y_true, y_pred, labels=np.arange(len(class_names)), target_names=class_names,
-            output_dict=True, zero_division=0,
+    normalized = [resample_recording(r, 1000.0) for r in recordings]
+    return (
+        recordings,
+        combine_windows(
+            [make_windows(r, window_seconds, hop_seconds) for r in normalized]
         ),
-    }
-
-
-def evaluate_feature_model(features, labels, trials, class_names, *, seed: int, trees: int):
-    """Leave-one-trial-out evaluation for the engineered-feature model."""
-    fold_results, probabilities, actual = [], [], []
-    for held_out_trial in sorted(np.unique(trials)):
-        train_mask, test_mask = trials != held_out_trial, trials == held_out_trial
-        model = make_random_forest(seed + int(held_out_trial), trees)
-        model.fit(features[train_mask], labels[train_mask])
-        proba = model.predict_proba(features[test_mask])
-        prediction = np.argmax(proba, axis=1)
-        result = _metrics(labels[test_mask], prediction, class_names)
-        result.update({"held_out_trial": int(held_out_trial), "train_windows": int(train_mask.sum()), "test_windows": int(test_mask.sum())})
-        fold_results.append(result)
-        probabilities.append(proba)
-        actual.append(labels[test_mask])
-    combined_y = np.concatenate(actual)
-    combined_p = np.vstack(probabilities)
-    return {"folds": fold_results, "overall": _metrics(combined_y, np.argmax(combined_p, axis=1), class_names), "probabilities": combined_p, "actual": combined_y}
-
-
-def evaluate_cnn_model(windows, labels, trials, class_names, *, epochs: int, batch_size: int, seed: int):
-    """Leave-one-trial-out evaluation for the compact 1D CNN."""
-    fold_results, probabilities, actual = [], [], []
-    for held_out_trial in sorted(np.unique(trials)):
-        train_mask, test_mask = trials != held_out_trial, trials == held_out_trial
-        bundle = fit_cnn(windows[train_mask], labels[train_mask], len(class_names), epochs=epochs, batch_size=batch_size, seed=seed + int(held_out_trial))
-        proba = predict_cnn_proba(bundle, windows[test_mask])
-        prediction = np.argmax(proba, axis=1)
-        result = _metrics(labels[test_mask], prediction, class_names)
-        result.update({"held_out_trial": int(held_out_trial), "train_windows": int(train_mask.sum()), "test_windows": int(test_mask.sum())})
-        fold_results.append(result)
-        probabilities.append(proba)
-        actual.append(labels[test_mask])
-    combined_y = np.concatenate(actual)
-    combined_p = np.vstack(probabilities)
-    return {"folds": fold_results, "overall": _metrics(combined_y, np.argmax(combined_p, axis=1), class_names), "probabilities": combined_p, "actual": combined_y}
-
-
-def calibrate_threshold(probabilities: np.ndarray, labels: np.ndarray) -> float:
-    """Set low-confidence rejection from out-of-fold known-class predictions."""
-    confidence = probabilities.max(axis=1)
-    correct = confidence[np.argmax(probabilities, axis=1) == labels]
-    source = correct if len(correct) else confidence
-    # A conservative fifth percentile keeps ordinary known windows accepted while
-    # exposing ambiguous windows. It is not an unseen-activity detector.
-    return float(np.quantile(source, 0.05))
-
-
-def _compact_report(result: dict) -> dict:
-    return {"folds": result["folds"], "overall": result["overall"]}
-
-
-def train(args: argparse.Namespace) -> dict:
-    try:
-        import joblib
-    except ImportError as error:
-        raise ImportError("Install project dependencies first: python -m pip install -r requirements.txt") from error
-    set_seed(args.seed)
-    recordings, window_set, sample_rate_hz = prepare_windows(args.data_dir, args.window_seconds, args.hop_seconds)
-    class_names = sorted({recording.exercise for recording in recordings})
-    label_to_index = {name: index for index, name in enumerate(class_names)}
-    labels = np.array([label_to_index[label] for label in window_set.labels], dtype=np.int64)
-    features = extract_features(window_set.samples, sample_rate_hz)
-
-    feature_result = evaluate_feature_model(features, labels, window_set.trials, class_names, seed=args.seed, trees=args.rf_trees)
-    cnn_result = evaluate_cnn_model(window_set.samples, labels, window_set.trials, class_names, epochs=args.epochs, batch_size=args.batch_size, seed=args.seed)
-    selected_name, selected_result = max(
-        [("feature_random_forest", feature_result), ("cnn", cnn_result)],
-        key=lambda item: item[1]["overall"]["macro_f1"],
+        1000.0,
     )
-    threshold = calibrate_threshold(selected_result["probabilities"], selected_result["actual"])
-
-    if selected_name == "feature_random_forest":
-        final_model = make_random_forest(args.seed, args.rf_trees)
-        final_model.fit(features, labels)
-        model_payload = {"model": final_model}
-    else:
-        model_payload = {"cnn_bundle": fit_cnn(window_set.samples, labels, len(class_names), epochs=args.epochs, batch_size=args.batch_size, seed=args.seed)}
-
-    artifact = {
-        "format_version": 1,
-        "model_type": selected_name,
-        "class_names": class_names,
-        "sample_rate_hz": sample_rate_hz,
-        "window_seconds": args.window_seconds,
-        "hop_seconds": args.hop_seconds,
-        "feature_count": int(features.shape[1]),
-        "confidence_threshold": threshold,
-        **model_payload,
-    }
-    output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    artifact_path = output_dir / "emg_activitynet_model.joblib"
-    joblib.dump(artifact, artifact_path)
-
-    report = {
-        "dataset": {"recordings": len(recordings), "windows": len(labels), "classes": class_names, "sample_rate_hz": sample_rate_hz},
-        "windowing": {"window_seconds": args.window_seconds, "hop_seconds": args.hop_seconds},
-        "split": "leave-one-trial-out; complete recordings are held out before windowing/model fitting",
-        "models": {"feature_random_forest": _compact_report(feature_result), "cnn": _compact_report(cnn_result)},
-        "selected_model": selected_name,
-        "confidence_threshold": threshold,
-        "artifact": str(artifact_path),
-        "warning": "Confidence rejection is calibrated only on known P002 activities; it is not validation for truly unknown activities.",
-    }
-    metrics_path = output_dir / "metrics.json"
-    metrics_path.write_text(json.dumps(report, indent=2, default=_json_default), encoding="utf-8")
-    return report
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Train EMG-ActivityNet on filtered P002 CSV files.")
-    parser.add_argument("--data-dir", default="data")
-    parser.add_argument("--output-dir", default="artifacts")
-    parser.add_argument("--window-seconds", type=float, default=1.0)
-    parser.add_argument("--hop-seconds", type=float, default=0.5)
-    parser.add_argument("--rf-trees", type=int, default=300)
-    parser.add_argument("--epochs", type=int, default=15)
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--seed", type=int, default=42)
+calibrate_threshold = rejection_threshold
+
+
+def config_from_arguments(args):
+    values = asdict(ExperimentConfig())
+    if getattr(args, "config", None):
+        values.update(json.loads(Path(args.config).read_text(encoding="utf-8")))
+    if getattr(args, "profile", None) == "quick":
+        values.update(
+            profile="quick", epochs=8, baseline_epochs=2, rf_trees=100, extra_trees=100
+        )
+        if not getattr(args, "output_dir", None) and not getattr(args, "config", None):
+            values["output_dir"] = "artifacts_v1/preview"
+    for key, value in vars(args).items():
+        if key in values and value is not None:
+            values[key] = value
+    if getattr(args, "seed", None) is not None:
+        values["seeds"] = [args.seed, args.seed + 1, args.seed + 2]
+    return ExperimentConfig.from_dict(values)
+
+
+def train(args, progress_callback=None, cancel_token=None):
+    config = args if isinstance(args, ExperimentConfig) else config_from_arguments(args)
+    return run_experiment(config, progress_callback, cancel_token).report
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="Train v1 EMG models using nested trial-held-out evaluation."
+    )
+    parser.add_argument(
+        "--config", help="ExperimentConfig JSON; explicit flags override the file"
+    )
+    for key in ("data-dir", "output-dir"):
+        parser.add_argument(f"--{key}")
+    for key in ("window-seconds", "hop-seconds", "target-sample-rate-hz"):
+        parser.add_argument(f"--{key}", type=float)
+    for key in (
+        "rf-trees",
+        "extra-trees",
+        "epochs",
+        "baseline-epochs",
+        "batch-size",
+        "seed",
+        "cpu-threads",
+        "patience",
+    ):
+        parser.add_argument(f"--{key}", type=int)
+    parser.add_argument("--seeds", nargs="+", type=int)
+    parser.add_argument("--models", nargs="+", choices=MODEL_NAMES)
+    parser.add_argument("--profile", choices=("submission", "quick"))
+    parser.add_argument("--resume", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--json-progress", action="store_true")
     return parser
 
 
-def main() -> None:
-    report = train(build_parser().parse_args())
-    print(f"Selected model: {report['selected_model']}")
-    print(f"Macro F1: {report['models'][report['selected_model']]['overall']['macro_f1']:.3f}")
-    print(f"Saved artifact: {report['artifact']}")
+def main():
+    args = build_parser().parse_args()
+
+    def progress(event):
+        if args.json_progress:
+            print(json.dumps({"type": "progress", **event}), flush=True)
+        elif "epoch" not in event or event["epoch"] % 10 == 0:
+            print(event["message"], flush=True)
+
+    try:
+        report = train(args, progress)
+    except (ValueError, OSError) as error:
+        raise SystemExit(str(error)) from error
+    selected = report["selected_model"]
+    if args.json_progress:
+        print(
+            json.dumps(
+                {
+                    "type": "completed",
+                    "selected_model": selected,
+                    "macro_f1": report["models"][selected]["overall"]["macro_f1"],
+                    "acceptance": report["acceptance"],
+                    "artifact": report["artifact"],
+                }
+            ),
+            flush=True,
+        )
+        return
+    print(
+        f"Selected model: {selected}\nMacro F1: {report['models'][selected]['overall']['macro_f1']:.3f}\nSaved artifact: {report['artifact']}"
+    )
+    if not report["acceptance"]["passed"]:
+        print(
+            "Acceptance gate did not pass; review metrics.json before making submission claims."
+        )
 
 
 if __name__ == "__main__":
