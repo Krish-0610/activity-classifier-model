@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Iterable
 import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
 
 MUSCLE_COLUMNS = [f"muscle{i}_filtered_mV" for i in range(1, 5)]
 
@@ -24,6 +24,11 @@ class Recording:
     sample_rate_hz: float
     times_s: np.ndarray
     samples: np.ndarray  # (samples, channels)
+    edge_rows_removed: int = 0
+    source_sample_rate_hz: float | None = None
+    timing_reversals: int = 0
+    timing_duplicates: int = 0
+    interior_rows_removed: int = 0
 
 
 @dataclass(frozen=True)
@@ -69,31 +74,122 @@ def load_recording(path: str | Path) -> Recording:
     if missing_columns:
         raise ValueError(f"{path.name} is missing columns: {sorted(missing_columns)}")
 
+    if not metadata["exercise"].strip():
+        raise ValueError(f"{path.name} has an empty exercise label")
+    try:
+        trial_no = int(metadata["trial_no"])
+        if trial_no < 1:
+            raise ValueError
+    except ValueError as error:
+        raise ValueError(f"{path.name} trial_no must be a positive integer") from error
     frame["datetime_local"] = pd.to_datetime(frame["datetime_local"], errors="coerce")
+    if frame["datetime_local"].isna().any():
+        raise ValueError(f"{path.name} contains invalid timestamps")
+    for column in MUSCLE_COLUMNS:
+        frame[column] = pd.to_numeric(frame[column], errors="raise")
     # Wide recordings contain a few channel-edge NaNs. Keeping only complete rows
     # gives every feature/model exactly the same four-channel time grid.
     aligned = frame.dropna(subset=required).copy()
     if len(aligned) < 3:
         raise ValueError(f"{path.name} has too few complete, timestamped samples")
+    interior_rows_removed = int(
+        frame.loc[aligned.index[0] : aligned.index[-1], MUSCLE_COLUMNS]
+        .isna()
+        .any(axis=1)
+        .sum()
+    )
+    if len(aligned) < len(frame) / 2:
+        raise ValueError(f"{path.name} has fewer than 50% complete channel rows")
 
-    relative_times_s = (aligned["datetime_local"] - aligned["datetime_local"].iloc[0]).dt.total_seconds().to_numpy(dtype=np.float64)
+    relative_times_s = (
+        (aligned["datetime_local"] - aligned["datetime_local"].iloc[0])
+        .dt.total_seconds()
+        .to_numpy(dtype=np.float64)
+    )
     deltas = np.diff(relative_times_s)
     positive_deltas = deltas[deltas > 0]
-    if len(positive_deltas) == 0:
+    if not len(positive_deltas):
         raise ValueError(f"{path.name} has no increasing timestamps")
-    sample_rate_hz = float(1.0 / np.median(positive_deltas))
+    median_delta = float(np.median(positive_deltas))
+    sample_rate_hz = float(1.0 / median_delta)
     if not np.isfinite(sample_rate_hz) or sample_rate_hz <= 0:
         raise ValueError(f"Could not derive sample rate for {path.name}")
 
     samples = aligned[MUSCLE_COLUMNS].to_numpy(dtype=np.float32)
+    if not np.isfinite(samples).all():
+        raise ValueError(f"{path.name} contains non-finite channel values")
     return Recording(
         path=path,
         exercise=metadata["exercise"],
-        trial_no=int(metadata["trial_no"]),
+        trial_no=trial_no,
         sample_rate_hz=sample_rate_hz,
-        times_s=relative_times_s,
+        # Local timestamps reflect packet arrival and can overlap/reverse at
+        # packet boundaries in P002. Preserve acquisition row order; sorting by
+        # these timestamps would scramble the measured waveform.
+        times_s=np.arange(len(samples), dtype=np.float64) / sample_rate_hz,
         samples=samples,
+        edge_rows_removed=len(frame) - len(aligned) - interior_rows_removed,
+        source_sample_rate_hz=sample_rate_hz,
+        timing_reversals=int(np.sum(deltas < 0)),
+        timing_duplicates=int(np.sum(deltas == 0)),
+        interior_rows_removed=interior_rows_removed,
     )
+
+
+def resample_recording(recording: Recording, target_hz: float = 1000.0) -> Recording:
+    """Anti-alias before downsampling and put channels on a regular time grid."""
+    from scipy.signal import resample_poly
+
+    if not np.isfinite(target_hz) or target_hz <= 0:
+        raise ValueError("target_hz must be finite and positive")
+    if np.isclose(recording.sample_rate_hz, target_hz, rtol=1e-6):
+        return replace(recording, sample_rate_hz=float(target_hz))
+    ratio = Fraction(target_hz / recording.sample_rate_hz).limit_denominator(10000)
+    samples = resample_poly(
+        recording.samples, ratio.numerator, ratio.denominator, axis=0
+    ).astype(np.float32)
+    return replace(
+        recording,
+        samples=samples,
+        times_s=np.arange(len(samples)) / target_hz,
+        sample_rate_hz=float(target_hz),
+    )
+
+
+def catalog_dataset(data_dir: str | Path) -> dict:
+    """Collect usable recordings and exclusions without hiding validation errors."""
+    recordings, files = [], []
+    filtered = set(discover_filtered_files(data_dir))
+    for path in sorted(Path(data_dir).glob("*.csv")):
+        entry = {"file": path.name, "path": str(path.resolve())}
+        if path not in filtered:
+            metadata = parse_metadata(path)
+            entry.update(
+                status="excluded",
+                activity=metadata.get("exercise", "—"),
+                trial=metadata.get("trial_no", "—"),
+                reason="Raw or long-format companion; exploration only",
+            )
+        else:
+            try:
+                recording = load_recording(path)
+                recordings.append(recording)
+                entry.update(
+                    status="usable",
+                    activity=recording.exercise,
+                    trial=recording.trial_no,
+                    sample_rate_hz=recording.sample_rate_hz,
+                    samples=len(recording.samples),
+                    duration_s=len(recording.samples) / recording.sample_rate_hz,
+                    edge_rows_removed=recording.edge_rows_removed,
+                    interior_rows_removed=recording.interior_rows_removed,
+                    timing_reversals=recording.timing_reversals,
+                    timing_duplicates=recording.timing_duplicates,
+                )
+            except (ValueError, OSError, KeyError) as error:
+                entry.update(status="invalid", reason=str(error))
+        files.append(entry)
+    return {"recordings": recordings, "files": files}
 
 
 def load_dataset(data_dir: str | Path) -> list[Recording]:
@@ -112,8 +208,8 @@ def make_windows(
     """Create channels-first rolling windows from one complete recording."""
     if window_seconds <= 0 or hop_seconds <= 0:
         raise ValueError("window_seconds and hop_seconds must both be positive")
-    window_size = int(round(window_seconds * recording.sample_rate_hz))
-    hop_size = int(round(hop_seconds * recording.sample_rate_hz))
+    window_size = round(window_seconds * recording.sample_rate_hz)
+    hop_size = round(hop_seconds * recording.sample_rate_hz)
     if window_size < 2 or hop_size < 1:
         raise ValueError("window/hop size is too small for this sample rate")
     if len(recording.samples) < window_size:

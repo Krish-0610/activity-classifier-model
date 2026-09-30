@@ -4,7 +4,13 @@ from pathlib import Path
 import numpy as np
 
 from emg_activitynet.data import load_recording, make_windows, parse_metadata
-from emg_activitynet.features import FEATURE_NAMES, extract_features
+from emg_activitynet.features import (
+    ENHANCED_FEATURE_NAMES,
+    FEATURE_NAMES,
+    extract_enhanced_features,
+    extract_features,
+)
+
 
 class DataPipelineTests(unittest.TestCase):
     def test_metadata_and_windows_have_expected_provenance(self):
@@ -23,6 +29,14 @@ class DataPipelineTests(unittest.TestCase):
         windows = np.tile(np.arange(10, dtype=np.float32), (3, 4, 1))
         features = extract_features(windows, sample_rate_hz=10.0)
         self.assertEqual(features.shape, (3, 4 * len(FEATURE_NAMES)))
+        self.assertTrue(np.isfinite(features).all())
+
+    def test_enhanced_feature_schema_is_stable_and_finite(self):
+        rng = np.random.default_rng(7)
+        windows = rng.normal(size=(2, 4, 100)).astype(np.float32)
+        features = extract_enhanced_features(windows, sample_rate_hz=1000.0)
+        self.assertEqual(features.shape, (2, 156))
+        self.assertEqual(features.shape[1], len(ENHANCED_FEATURE_NAMES))
         self.assertTrue(np.isfinite(features).all())
 
 
