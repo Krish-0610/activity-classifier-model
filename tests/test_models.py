@@ -1,18 +1,23 @@
-import io
 import importlib.util
+import io
 import unittest
 
 import numpy as np
 
-
-SKLEARN_AVAILABLE = importlib.util.find_spec("sklearn") is not None and importlib.util.find_spec("joblib") is not None
+SKLEARN_AVAILABLE = (
+    importlib.util.find_spec("sklearn") is not None
+    and importlib.util.find_spec("joblib") is not None
+)
 TORCH_AVAILABLE = importlib.util.find_spec("torch") is not None
 
 
-@unittest.skipUnless(SKLEARN_AVAILABLE, "scikit-learn and joblib are optional training dependencies")
+@unittest.skipUnless(
+    SKLEARN_AVAILABLE, "scikit-learn and joblib are optional training dependencies"
+)
 class ModelArtifactTests(unittest.TestCase):
     def test_random_forest_artifact_round_trip_preserves_probabilities(self):
         import joblib
+
         from emg_activitynet.models import make_random_forest
 
         features = np.vstack([np.zeros((4, 3)), np.ones((4, 3))])
@@ -25,11 +30,25 @@ class ModelArtifactTests(unittest.TestCase):
         after = joblib.load(buffer)["model"].predict_proba(features)
         np.testing.assert_allclose(before, after)
 
+    def test_extra_trees_returns_normalized_probabilities(self):
+        from emg_activitynet.models import make_extra_trees
+
+        features = np.vstack([np.zeros((4, 5)), np.ones((4, 5))])
+        labels = np.array([0] * 4 + [1] * 4)
+        probabilities = (
+            make_extra_trees(seed=7, n_estimators=10)
+            .fit(features, labels)
+            .predict_proba(features)
+        )
+        self.assertEqual(probabilities.shape, (8, 2))
+        np.testing.assert_allclose(probabilities.sum(axis=1), 1.0)
+
 
 @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is an optional training dependency")
 class CNNShapeTests(unittest.TestCase):
     def test_cnn_accepts_four_channel_windows(self):
         import torch
+
         from emg_activitynet.models import build_cnn
 
         logits = build_cnn(9)(torch.zeros((2, 4, 1000)))
