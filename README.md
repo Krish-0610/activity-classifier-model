@@ -23,7 +23,7 @@ To reproduce the saved benchmark environment exactly, install CPU PyTorch and us
 
 If dependencies are already installed, launch with `python -m emg_activitynet.gui` or double-click `launch_gui.py`.
 
-The GUI defaults to the repository's `data` and `artifacts_v1` directories even when launched from another working directory. Validation loads in a background worker. Open a recording in Dataset to inspect its four channels; enable the raw comparison checkbox to inspect filtering.
+The GUI defaults to the repository's `data` and `artifacts_v1` directories even when launched from another working directory. Its light theme uses explicit foreground/background colors, independent of Windows dark mode. Validation loads in a background worker. **Recordings** shows only validated, usable filtered files (27 in the supplied dataset); raw/long companions and invalid files are omitted from the table but retained in the full validation export. Select a row to inspect its four color-coded channels; enable the raw comparison checkbox to inspect filtering.
 
 ## Model pipeline
 
@@ -84,6 +84,18 @@ Explicit flags override JSON settings. `--models` can select candidates; the ens
 
 Evaluation pages let you choose any model, inspect folds and per-class performance, and export the report. Existing format-version-1 Random Forest and CNN artifacts remain readable. Model files use joblib/pickle and should come from trusted sources.
 
+## Predict a new recording
+
+Open **Predict activity**, choose a trusted saved model and a new CSV (or paste its path), then select **Predict activity**. The result card immediately shows the recording's predicted activity, confidence, window count, and acceptance status. Low-confidence results are explicitly marked rather than presented as accepted activities. Inference runs in the background; changing the input, model, or sample rate clears the old result.
+
+CSV inputs must contain four already-filtered EMG channels in mV:
+
+```text
+muscle1_filtered_mV,muscle2_filtered_mV,muscle3_filtered_mV,muscle4_filtered_mV
+```
+
+Activity/trial comments are optional for prediction. If `datetime_local` exists, timestamps determine the input sampling rate. Otherwise, enter the actual acquisition rate in the GUI (default: 1,000 Hz). Inputs are resampled to the saved model's rate. Do not upload raw EMG under filtered column names. Training still requires labelled exercise/trial metadata and timestamps.
+
 ## Replay
 
 ```powershell
@@ -92,7 +104,7 @@ python -m emg_activitynet.replay data/emg_P002_trial3_walking_filtered.csv --mod
 
 This writes rolling probabilities/predictions to `artifacts_v1/replay_predictions.csv` and recording aggregation to `artifacts_v1/replay_summary.json`.
 
-In the GUI, choose a model and filtered CSV. Use Play/Pause/Reset and 0.5×/1×/2×/maximum speed. Signals, class probability bars, confidence, rolling/smoothed activity timelines, and the prediction table update as windows are revealed. The final recording prediction appears at completion. Export replay saves CSV and JSON.
+After prediction in the GUI, replay is optional: use Play replay/Pause replay/Reset and 0.5×/1×/2×/maximum speed. Signals, class probability bars, window confidence, rolling/smoothed activity timelines, and the prediction table update as windows are revealed. The complete recording result stays visible in its separate card. Export predictions saves CSV and JSON. The prediction screen scrolls at smaller window sizes to keep plots readable.
 
 `low_confidence/unknown` means a known-class prediction fell below the out-of-fold fifth-percentile confidence threshold. It does not validate recognition of genuinely unseen activities.
 

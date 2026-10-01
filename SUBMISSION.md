@@ -36,10 +36,10 @@ The original Random Forest also achieves 100% recording-level accuracy under pro
 ## Viva/demo sequence
 
 1. Launch `python -m emg_activitynet.gui`.
-2. In Dataset, show the 27 usable files and excluded raw/long companions. Open a filtered recording and enable the raw comparison.
-3. In Train, show the submission settings, CPU execution, three-seed strategy, progress, cancellation, and resume. Use Quick preview only for a short demonstration; retain the full saved submission scores for the performance comparison.
-4. In Evaluation, select each candidate and show folds, class metrics, confusion, calibration, learning curves, and feature importance. State that the selected ensemble reached 0.8279 macro-F1.
-5. In Replay, load `artifacts_v1/emg_activitynet_model.joblib` and a filtered CSV. Demonstrate play/pause, replay speed, class probabilities, confidence rejection, timeline, and final prediction.
+2. In Recordings, show only the 27 usable files. Raw/long companions and invalid files remain in the exported validation report, not the table. Open a filtered recording and enable the raw comparison.
+3. In Training, show the submission settings, CPU execution, three-seed strategy, progress, cancellation, and resume. Use Quick preview only for a short demonstration; retain the full saved submission scores for the performance comparison.
+4. In Results, select each candidate and show folds, class metrics, confusion, calibration, learning curves, and feature importance. State that the selected ensemble reached 0.8279 macro-F1.
+5. In Predict activity, load `artifacts_v1/emg_activitynet_model.joblib` and a new filtered CSV. Labels are optional; without timestamps, enter the acquisition rate. Select Predict activity to show the recording result and confidence immediately. Then demonstrate optional replay, speed, class probabilities, confidence rejection, and timeline. Scroll to the lower charts on smaller displays.
 6. Export the results/replay and explain that an existing recording replay demonstrates application behavior; the out-of-fold metrics establish held-out performance.
 
 ## Files to submit
