@@ -62,14 +62,35 @@ def discover_filtered_files(data_dir: str | Path) -> list[Path]:
 
 def load_recording(path: str | Path) -> Recording:
     """Load a wide filtered CSV, align channels, and derive its sample rate."""
+    return _load_recording(path)
+
+
+def load_prediction_recording(
+    path: str | Path, sample_rate_hz: float | None = None
+) -> Recording:
+    """Read an unlabelled input; a supplied rate is used only without timestamps.
+
+    Input channels must already be filtered and expressed in mV. Activity/trial
+    metadata are optional for inference, but remain mandatory during training.
+    """
+    return _load_recording(path, prediction=True, sample_rate_hz=sample_rate_hz)
+
+
+def _load_recording(path, *, prediction=False, sample_rate_hz=None):
     path = Path(path)
     metadata = parse_metadata(path)
+    if prediction:
+        metadata.setdefault("exercise", "unlabelled")
+        metadata.setdefault("trial_no", "1")
     missing = {"exercise", "trial_no"} - metadata.keys()
     if missing:
         raise ValueError(f"{path.name} is missing metadata: {sorted(missing)}")
 
     frame = pd.read_csv(path, comment="#")
-    required = ["datetime_local", *MUSCLE_COLUMNS]
+    has_timestamps = "datetime_local" in frame.columns
+    required = [*MUSCLE_COLUMNS]
+    if has_timestamps or not prediction:
+        required.insert(0, "datetime_local")
     missing_columns = set(required) - set(frame.columns)
     if missing_columns:
         raise ValueError(f"{path.name} is missing columns: {sorted(missing_columns)}")
@@ -82,9 +103,18 @@ def load_recording(path: str | Path) -> Recording:
             raise ValueError
     except ValueError as error:
         raise ValueError(f"{path.name} trial_no must be a positive integer") from error
-    frame["datetime_local"] = pd.to_datetime(frame["datetime_local"], errors="coerce")
-    if frame["datetime_local"].isna().any():
-        raise ValueError(f"{path.name} contains invalid timestamps")
+    if has_timestamps:
+        frame["datetime_local"] = pd.to_datetime(
+            frame["datetime_local"], errors="coerce"
+        )
+        if frame["datetime_local"].isna().any():
+            raise ValueError(f"{path.name} contains invalid timestamps")
+    elif (
+        sample_rate_hz is None or not np.isfinite(sample_rate_hz) or sample_rate_hz <= 0
+    ):
+        raise ValueError(
+            "CSV without datetime_local requires a positive sample rate in Hz"
+        )
     for column in MUSCLE_COLUMNS:
         frame[column] = pd.to_numeric(frame[column], errors="raise")
     # Wide recordings contain a few channel-edge NaNs. Keeping only complete rows
@@ -105,6 +135,8 @@ def load_recording(path: str | Path) -> Recording:
         (aligned["datetime_local"] - aligned["datetime_local"].iloc[0])
         .dt.total_seconds()
         .to_numpy(dtype=np.float64)
+        if has_timestamps
+        else np.arange(len(aligned), dtype=np.float64) / sample_rate_hz
     )
     deltas = np.diff(relative_times_s)
     positive_deltas = deltas[deltas > 0]

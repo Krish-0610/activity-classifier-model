@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .artifacts import load_artifact
-from .data import load_recording, make_windows, resample_recording
+from .data import load_prediction_recording, make_windows, resample_recording
 from .experiment import causal_smooth
 from .features import extract_enhanced_features, extract_features
 from .models import predict_cnn_proba, temperature_scale
@@ -56,14 +56,21 @@ class ReplayResult:
     recording: object
 
 
-def predict_recording(input_csv, artifact, progress_callback=None, cancel_token=None):
+def predict_recording(
+    input_csv,
+    artifact,
+    progress_callback=None,
+    cancel_token=None,
+    *,
+    sample_rate_hz=None,
+):
     import torch
 
     torch.set_num_threads(int(artifact.get("config", {}).get("cpu_threads", 2)))
     if cancel_token:
         cancel_token.check()
     recording = resample_recording(
-        load_recording(input_csv), artifact["sample_rate_hz"]
+        load_prediction_recording(input_csv, sample_rate_hz), artifact["sample_rate_hz"]
     )
     window_set = make_windows(
         recording, artifact["window_seconds"], artifact["hop_seconds"]
