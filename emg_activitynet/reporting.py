@@ -9,6 +9,21 @@ from pathlib import Path
 import numpy as np
 from matplotlib.figure import Figure
 
+MODEL_TITLES = {
+    "feature_random_forest": "Random Forest",
+    "cnn": "CNN baseline",
+    "enhanced_extra_trees": "Enhanced ML",
+    "temporal_feature_net": "Temporal DL",
+    "hybrid_ensemble": "Hybrid ensemble",
+}
+MODEL_COLORS = {
+    "feature_random_forest": "#94a3b8",
+    "cnn": "#b4a3db",
+    "enhanced_extra_trees": "#6366f1",
+    "temporal_feature_net": "#0891b2",
+    "hybrid_ensemble": "#0f766e",
+}
+
 
 def comparison_figure(report):
     figure = Figure(figsize=(10, 4), layout="constrained")
@@ -16,10 +31,18 @@ def comparison_figure(report):
     names = list(report["models"])
     scores = [report["models"][n]["overall"]["macro_f1"] for n in names]
     error = [report["models"][n].get("std_fold_macro_f1", 0) for n in names]
-    axis.bar(range(len(names)), scores, yerr=error, color="#2457a7", capsize=5)
+    axis.bar(
+        range(len(names)),
+        scores,
+        yerr=error,
+        color=[MODEL_COLORS.get(n, "#6366f1") for n in names],
+        capsize=5,
+    )
     axis.axhline(0.8, linestyle="--", color="#a34d34", label="Acceptance target")
     axis.set_xticks(
-        range(len(names)), [n.replace("_", " ") for n in names], rotation=12
+        range(len(names)),
+        [MODEL_TITLES.get(n, n.replace("_", " ")) for n in names],
+        rotation=0,
     )
     axis.set_ylim(0, 1)
     axis.set_ylabel("Macro-F1")

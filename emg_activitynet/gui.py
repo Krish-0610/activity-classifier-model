@@ -14,7 +14,7 @@ from matplotlib import get_data_path
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PyQt6.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont, QFontDatabase
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -25,10 +25,12 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTableWidget,
@@ -50,6 +52,7 @@ from .experiment import (
 )
 from .replay import predict_recording
 from .reporting import (
+    MODEL_TITLES,
     calibration_figure,
     comparison_figure,
     confusion_figure,
@@ -59,18 +62,93 @@ from .reporting import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+CHANNEL_COLORS = ("#6366f1", "#0891b2", "#f59e0b", "#e45791")
 STYLE = """
-QMainWindow {background:#f4f7fb;}
-QTabWidget::pane {border:1px solid #d8e1ed; background:white;}
-QTabBar::tab {padding:10px 16px; background:#e8eef5;}
-QTabBar::tab:selected {background:#2457a7; color:white;}
-QGroupBox {font-weight:600; border:1px solid #d5dde8; border-radius:7px; margin-top:10px; padding:12px;}
-QPushButton {background:#2457a7; color:white; border:0; border-radius:5px; padding:8px 12px;}
-QPushButton:disabled {background:#9ba9ba;}
-QLabel#hero {font-size:26px; font-weight:700; color:#17345f;}
-QLabel#metric {font-size:19px; font-weight:700; color:#2457a7;}
-QTableWidget {gridline-color:#e4e9ef; alternate-background-color:#f1f5fa;}
+QWidget {color:#1e293b; selection-background-color:#4f46e5; selection-color:#ffffff;}
+QMainWindow, QStatusBar {background:#f3f5fc; color:#475569;}
+QTabWidget::pane {border:1px solid #dce3f0; border-radius:12px; background:#f8faff;}
+QTabBar::tab {padding:12px 20px; margin:4px 4px 6px 0; background:#e8edf8; color:#334155; border-radius:8px; font-weight:600;}
+QTabBar::tab:hover {background:#e0e7ff; color:#3730a3;}
+QTabBar::tab:selected {background:#4f46e5; color:#ffffff;}
+QGroupBox {background:#ffffff; font-weight:600; border:1px solid #dce3f0; border-radius:12px; margin-top:14px; padding:14px;}
+QGroupBox::title {subcontrol-origin:margin; left:14px; padding:0 6px; color:#334155;}
+QGroupBox[accent="teal"] {background:#ecfdf5; border-color:#a7e5d6;}
+QGroupBox[accent="amber"] {background:#fff7ed; border-color:#fed7aa;}
+QGroupBox[accent="indigo"] {background:#eef2ff; border-color:#c7d2fe;}
+QGroupBox#heroPanel {background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #eef2ff,stop:1 #e6f9f5); border-color:#d4ddf5; margin-top:0; padding:20px;}
+QGroupBox#predictionCard {background:#ecfdf5; border-color:#a7e5d6;}
+QGroupBox#predictionCard[state="uncertain"] {background:#fff7ed; border-color:#fed7aa;}
+QPushButton {background:#4f46e5; color:#ffffff; border:1px solid #4f46e5; border-radius:8px; padding:9px 14px; font-weight:600;}
+QPushButton:hover {background:#4338ca; border-color:#4338ca;}
+QPushButton:pressed {background:#3730a3;}
+QPushButton:focus {border:2px solid #0891b2;}
+QPushButton[variant="secondary"] {background:#ffffff; color:#3730a3; border:1px solid #c7d2fe;}
+QPushButton[variant="secondary"]:hover {background:#eef2ff;}
+QPushButton[variant="teal"] {background:#0f766e; border-color:#0f766e; color:#ffffff;}
+QPushButton[variant="teal"]:hover {background:#115e59;}
+QPushButton:disabled {background:#e2e8f0; border-color:#cbd5e1; color:#64748b;}
+QLabel {background:transparent; color:#1e293b;}
+QLabel#hero {font-size:30px; font-weight:700; color:#312e81;}
+QLabel#pageTitle {font-size:23px; font-weight:700; color:#312e81;}
+QLabel#metric {font-size:23px; font-weight:700; color:#3730a3;}
+QLabel#prediction {font-size:25px; font-weight:700; color:#115e59;}
+QLabel#muted {color:#475569;}
+QLabel#tag {background:#e0e7ff; color:#3730a3; border-radius:8px; padding:7px 10px; font-weight:600;}
+QLineEdit, QTextEdit, QSpinBox, QComboBox {background:#ffffff; color:#1e293b; border:1px solid #cbd5e1; border-radius:7px; padding:7px;}
+QLineEdit:focus, QTextEdit:focus, QSpinBox:focus, QComboBox:focus {border:1px solid #6366f1;}
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {background:#f1f5f9; color:#64748b;}
+QComboBox QAbstractItemView {background:#ffffff; color:#1e293b; selection-background-color:#4f46e5; selection-color:#ffffff; border:1px solid #c7d2fe;}
+QCheckBox {color:#334155; spacing:8px; background:transparent;}
+QCheckBox::indicator {width:16px; height:16px; border:1px solid #94a3b8; border-radius:4px; background:#ffffff;}
+QCheckBox::indicator:checked {background:#4f46e5; border-color:#4f46e5; image:url("__CHECK_ICON__");}
+QComboBox::drop-down {border:0; width:24px;}
+QComboBox::down-arrow, QSpinBox::down-arrow {image:url("__DOWN_ICON__"); width:10px; height:10px;}
+QSpinBox::up-arrow {image:url("__UP_ICON__"); width:10px; height:10px;}
+QSpinBox::up-button, QSpinBox::down-button {width:22px; background:#eef2ff; border:0;}
+QProgressBar {background:#e2e8f0; color:#1e293b; border:0; border-radius:7px; text-align:center; min-height:19px;}
+QProgressBar::chunk {background:#99dace; border-radius:7px;}
+QTableWidget {background:#ffffff; color:#1e293b; gridline-color:#e2e8f0; alternate-background-color:#f0f4fc; border:1px solid #dce3f0; border-radius:8px; selection-background-color:#e0e7ff; selection-color:#312e81;}
+QHeaderView::section {background:#e8edf8; color:#334155; padding:9px; border:0; border-bottom:1px solid #dce3f0; font-weight:600;}
+QTableCornerButton::section {background:#e8edf8; border:0;}
+QSplitter::handle {background:#e2e8f0;}
+QToolTip {background:#1e293b; color:#ffffff; border:0; padding:6px;}
+QMessageBox {background:#f8faff; color:#1e293b;}
+QScrollArea {background:#f8faff; border:0;}
 """
+for icon in ("check", "down", "up"):
+    STYLE = STYLE.replace(
+        f"__{icon.upper()}_ICON__",
+        (Path(__file__).parent / "assets" / f"{icon}.svg").as_posix(),
+    )
+
+
+def configure_application_theme(app):
+    """Use explicit surface/text roles, even when Windows is in dark mode."""
+    app.setStyle("Fusion")
+    palette = QPalette()
+    for role, color in (
+        (QPalette.ColorRole.Window, "#f8faff"),
+        (QPalette.ColorRole.WindowText, "#1e293b"),
+        (QPalette.ColorRole.Base, "#ffffff"),
+        (QPalette.ColorRole.AlternateBase, "#f0f4fc"),
+        (QPalette.ColorRole.Text, "#1e293b"),
+        (QPalette.ColorRole.Button, "#eef2ff"),
+        (QPalette.ColorRole.ButtonText, "#1e293b"),
+        (QPalette.ColorRole.Highlight, "#4f46e5"),
+        (QPalette.ColorRole.HighlightedText, "#ffffff"),
+        (QPalette.ColorRole.ToolTipBase, "#1e293b"),
+        (QPalette.ColorRole.ToolTipText, "#ffffff"),
+        (QPalette.ColorRole.PlaceholderText, "#64748b"),
+    ):
+        palette.setColor(role, QColor(color))
+    for role in (
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.ButtonText,
+    ):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#64748b"))
+    app.setPalette(palette)
+    app.setStyleSheet(STYLE)
 
 
 def configure_application_font(app):
@@ -90,8 +168,10 @@ def label(text, metric=False):
     return widget
 
 
-def button(text, callback):
+def button(text, callback, variant="primary"):
     widget = QPushButton(text)
+    widget.setProperty("variant", variant)
+    widget.setCursor(Qt.CursorShape.PointingHandCursor)
     widget.clicked.connect(callback)
     return widget
 
@@ -118,10 +198,28 @@ def fill_table(widget, rows):
 
 class PlotCanvas(FigureCanvasQTAgg):
     def __init__(self, rows=1):
-        figure = Figure(figsize=(8, 4), layout="constrained")
+        figure = Figure(figsize=(8, 4), layout="constrained", facecolor="#ffffff")
         self.axes = figure.subplots(rows, 1, squeeze=False)[:, 0]
         super().__init__(figure)
+        self.placeholder = None
         self.setMinimumHeight(200)
+
+    def show_placeholder(self, text):
+        self.activate_axes()
+        for axis in self.axes:
+            axis.clear()
+            axis.set_axis_off()
+        self.placeholder = self.figure.text(
+            0.5, 0.5, text, ha="center", va="center", color="#64748b", fontsize=11
+        )
+        self.draw_idle()
+
+    def activate_axes(self):
+        if self.placeholder is not None:
+            self.placeholder.remove()
+            self.placeholder = None
+        for axis in self.axes:
+            axis.set_axis_on()
 
 
 class Worker(QObject):
@@ -152,13 +250,16 @@ class Worker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, auto_load=True):
         super().__init__()
+        configure_application_theme(QApplication.instance())
         self.setWindowTitle("EMG-ActivityNet v1 • Activity recognition")
-        self.resize(1320, 880)
+        self.resize(1360, 960)
+        self.setMinimumSize(1080, 820)
         self.setStyleSheet(STYLE)
         self.data_dir = ROOT / "data"
         self.output_dir = ROOT / "artifacts_v1"
         self.metrics = None
         self.catalog = None
+        self.usable_entries = []
         self.jobs = {}
         self.close_when_idle = False
         self.replay_frame = self.replay_summary = self.replay_recording = None
@@ -170,13 +271,23 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         for title, factory in (
             ("Dashboard", self._dashboard_page),
-            ("Dataset", self._dataset_page),
-            ("Train", self._training_page),
-            ("Evaluation", self._results_page),
-            ("Replay", self._replay_page),
+            ("Recordings", self._dataset_page),
+            ("Training", self._training_page),
+            ("Results", self._results_page),
+            ("Predict activity", self._replay_page),
             ("About", self._about_page),
         ):
-            self.tabs.addTab(factory(), title)
+            page = factory()
+            page.layout().setContentsMargins(20, 18, 20, 18)
+            page.layout().setSpacing(12)
+            if title == "Predict activity":
+                # Keep charts legible; scroll rather than clip them on small screens.
+                page.setMinimumHeight(1020)
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(page)
+                page = scroll
+            self.tabs.addTab(page, title)
         self.setCentralWidget(self.tabs)
         self.statusBar().showMessage("Ready")
         self._refresh_dashboard()
@@ -186,22 +297,34 @@ class MainWindow(QMainWindow):
     def _dashboard_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
+        banner = QGroupBox()
+        banner.setObjectName("heroPanel")
+        banner_layout = QVBoxLayout(banner)
+        title_row = QHBoxLayout()
         title = label("EMG-ActivityNet")
         title.setObjectName("hero")
-        layout.addWidget(title)
-        layout.addWidget(
-            label("Recognize movement from four channels of muscle activity")
+        title_row.addWidget(title, 1)
+        tag = label("FOUR CHANNELS · CPU READY")
+        tag.setObjectName("tag")
+        title_row.addWidget(tag)
+        banner_layout.addLayout(title_row)
+        banner_layout.addWidget(
+            label(
+                "From muscle signals to movement. Explore your recordings, compare models, and predict a new activity."
+            )
         )
+        layout.addWidget(banner)
         row = QHBoxLayout()
-        self.dataset_metric = label("Loading dataset…", True)
+        self.dataset_metric = label("No recordings loaded", True)
         self.model_metric = label("No trained model", True)
         self.score_metric = label("—", True)
-        for heading, widget in (
-            ("Dataset", self.dataset_metric),
-            ("Selected model", self.model_metric),
-            ("Macro-F1", self.score_metric),
+        for heading, widget, accent in (
+            ("Usable recordings", self.dataset_metric, "indigo"),
+            ("Selected model", self.model_metric, "teal"),
+            ("Held-out macro-F1", self.score_metric, "amber"),
         ):
             box = QGroupBox(heading)
+            box.setProperty("accent", accent)
             inner = QVBoxLayout(box)
             inner.addWidget(widget)
             row.addWidget(box)
@@ -212,12 +335,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.dashboard_gate)
         actions = QHBoxLayout()
         for text, index in (
-            ("Inspect dataset", 1),
+            ("Explore usable recordings", 1),
             ("Train models", 2),
-            ("Replay recording", 4),
+            ("Predict a new activity", 4),
         ):
             actions.addWidget(
-                button(text, lambda _=False, i=index: self.tabs.setCurrentIndex(i))
+                button(
+                    text,
+                    lambda _=False, i=index: self.tabs.setCurrentIndex(i),
+                    "teal" if index == 4 else "primary",
+                )
             )
         layout.addLayout(actions)
         self.dashboard_chart = PlotCanvas()
@@ -232,23 +359,38 @@ class MainWindow(QMainWindow):
     def _dataset_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
+        heading = label("Your usable recordings")
+        heading.setObjectName("pageTitle")
+        layout.addWidget(heading)
+        layout.addWidget(
+            label(
+                "Only validated, filtered recordings appear here. Select a row to preview all four muscle channels."
+            )
+        )
         row = QHBoxLayout()
         row.addWidget(button("Choose dataset", self._choose_data_dir))
         self.validate_button = button("Validate", self._load_dataset)
         row.addWidget(self.validate_button)
         self.data_path_label = label(str(self.data_dir))
         row.addWidget(self.data_path_label, 1)
-        row.addWidget(button("Export validation", self._export_validation))
+        row.addWidget(
+            button(
+                "Export full validation report", self._export_validation, "secondary"
+            )
+        )
         layout.addLayout(row)
         self.dataset_status = label(
-            "CSV files are catalogued by activity, trial, and file type."
+            "Choose a dataset folder to find usable recordings."
         )
         layout.addWidget(self.dataset_status)
         self.dataset_table = table(
-            ["Status", "Activity", "Trial", "Duration (s)", "Rate (Hz)", "File"]
+            ["Activity", "Trial", "Duration (s)", "Rate (Hz)", "Recording"]
         )
         self.dataset_table.cellClicked.connect(self._plot_recording)
         self.signal_canvas = PlotCanvas(4)
+        self.signal_canvas.show_placeholder(
+            "Choose a dataset folder to preview usable EMG recordings."
+        )
         self.raw_overlay = QCheckBox("Compare filtered signal with its raw companion")
         self.raw_overlay.stateChanged.connect(
             lambda _: self._plot_recording(max(0, self.dataset_table.currentRow()))
@@ -317,7 +459,7 @@ class MainWindow(QMainWindow):
         form.addRow("Models", choices)
         layout.addWidget(box)
         self.profile_help = label(
-            "Submission: 3 outer trials, inner-only tuning, 3 DL seeds, early stopping. CPU training may take several minutes."
+            "Submission: held-out trials, inner-only tuning, three DL seeds, and early stopping. The development CPU run took about 32 minutes."
         )
         layout.addWidget(self.profile_help)
         controls = QHBoxLayout()
@@ -390,37 +532,114 @@ class MainWindow(QMainWindow):
     def _replay_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
+        heading = label("Predict a new activity")
+        heading.setObjectName("pageTitle")
+        layout.addWidget(heading)
+        inputs = QGroupBox("1 · Add your input")
+        input_layout = QVBoxLayout(inputs)
+        paths = QHBoxLayout()
+        for heading, name, callback in (
+            (
+                "Trained model · trusted local files only",
+                "model",
+                self._choose_replay_model,
+            ),
+            ("New recording · filtered EMG in mV", "csv", self._choose_replay_csv),
+        ):
+            column = QVBoxLayout()
+            column.addWidget(label(heading))
+            row = QHBoxLayout()
+            field = QLineEdit(str(self.model_path) if name == "model" else "")
+            field.setMinimumWidth(240)
+            if name == "model":
+                field.setReadOnly(True)
+                self.input_model = field
+            else:
+                field.setPlaceholderText("Browse for a CSV or paste its path")
+                self.input_csv = field
+                field.textChanged.connect(self._input_csv_changed)
+            row.addWidget(field, 1)
+            browse = button("Browse…", callback, "secondary")
+            if name == "model":
+                self.choose_model_button = browse
+            else:
+                self.choose_csv_button = browse
+            row.addWidget(browse)
+            column.addLayout(row)
+            paths.addLayout(column, 1)
+        input_layout.addLayout(paths)
+        options = QHBoxLayout()
+        options.addWidget(label("Sample rate (if no timestamps)"))
+        self.input_rate = QSpinBox()
+        self.input_rate.setRange(1, 20000)
+        self.input_rate.setValue(1000)
+        self.input_rate.setSuffix(" Hz")
+        self.input_rate.valueChanged.connect(self._invalidate_prediction)
+        options.addWidget(self.input_rate)
+        options.addStretch()
+        self.predict_button = button(
+            "Predict activity", self._prepare_replay_if_ready, "teal"
+        )
+        options.addWidget(self.predict_button)
+        input_layout.addLayout(options)
+        hint = label(
+            "Required columns: muscle1_filtered_mV through muscle4_filtered_mV. Activity labels are not needed. datetime_local is optional; otherwise set the recording’s sample rate above."
+        )
+        hint.setObjectName("muted")
+        input_layout.addWidget(hint)
+        layout.addWidget(inputs)
+        self.prediction_card = QGroupBox("2 · Recording prediction")
+        self.prediction_card.setObjectName("predictionCard")
+        card_layout = QHBoxLayout(self.prediction_card)
+        self.prediction_label = label("Waiting for your recording")
+        self.prediction_label.setObjectName("prediction")
+        card_layout.addWidget(self.prediction_label, 1)
+        self.prediction_details = label(
+            "Choose a CSV, then select Predict activity.\nThe complete recording result appears here."
+        )
+        card_layout.addWidget(self.prediction_details, 1)
+        layout.addWidget(self.prediction_card)
         controls = QHBoxLayout()
-        controls.addWidget(button("Choose model", self._choose_replay_model))
-        controls.addWidget(button("Choose CSV", self._choose_replay_csv))
-        self.play_button = button("Play", self._toggle_replay)
+        controls.addWidget(label("Optional · watch window-by-window predictions"), 1)
+        self.play_button = button("Play replay", self._toggle_replay)
         self.play_button.setEnabled(False)
         controls.addWidget(self.play_button)
-        controls.addWidget(button("Reset", self._reset_replay))
+        controls.addWidget(button("Reset", self._reset_replay, "secondary"))
         self.speed = QComboBox()
         self.speed.addItems(["0.5×", "1×", "2×", "Maximum"])
         self.speed.setCurrentText("1×")
         self.speed.currentTextChanged.connect(self._set_replay_speed)
         controls.addWidget(label("Speed"))
         controls.addWidget(self.speed)
-        controls.addWidget(button("Export replay", self._export_replay))
+        self.export_prediction_button = button(
+            "Export predictions", self._export_replay, "secondary"
+        )
+        self.export_prediction_button.setEnabled(False)
+        controls.addWidget(self.export_prediction_button)
         layout.addLayout(controls)
-        self.replay_source = label(f"Model: {self.model_path.name}")
-        layout.addWidget(self.replay_source)
-        self.replay_label = label("Choose a recording to start.", True)
-        layout.addWidget(self.replay_label)
+        self.replay_source = label(
+            "Load a recording to inspect its signals and class probabilities."
+        )
+        self.replay_source.setObjectName("muted")
+        self.replay_label = label("Replay not started")
+        info = QHBoxLayout()
+        info.addWidget(self.replay_source, 1)
+        info.addWidget(self.replay_label, 1)
+        layout.addLayout(info)
         self.confidence_gauge = QProgressBar()
         self.confidence_gauge.setRange(0, 100)
         self.confidence_gauge.setFormat("Confidence %p%")
         layout.addWidget(self.confidence_gauge)
         plots = QSplitter(Qt.Orientation.Horizontal)
         self.replay_canvas = PlotCanvas(4)
+        self.replay_canvas.setMinimumHeight(320)
         self.probability_canvas = PlotCanvas()
         plots.addWidget(self.replay_canvas)
         plots.addWidget(self.probability_canvas)
         plots.setSizes([850, 350])
         self.timeline_canvas = PlotCanvas()
-        self.timeline_canvas.setMaximumHeight(230)
+        self.timeline_canvas.setMinimumHeight(140)
+        self.timeline_canvas.setMaximumHeight(180)
         self.replay_table = table(
             ["Window end", "Prediction", "Confidence", "Accepted", "Smoothed"]
         )
@@ -435,6 +654,15 @@ class MainWindow(QMainWindow):
         self.replay_timer = QTimer(self)
         self.replay_timer.timeout.connect(self._advance_replay)
         self.replay_timer.setInterval(500)
+        self.replay_canvas.show_placeholder(
+            "Load a recording to preview its four EMG channels."
+        )
+        self.probability_canvas.show_placeholder(
+            "Activity probabilities appear after prediction."
+        )
+        self.timeline_canvas.show_placeholder(
+            "Play replay to view the activity timeline."
+        )
         return page
 
     def _about_page(self):
@@ -480,6 +708,7 @@ class MainWindow(QMainWindow):
         self.train_button.setEnabled(False)
         self.validate_button.setEnabled(False)
         self.cancel_button.setEnabled(name == "training")
+        self._set_prediction_inputs_enabled(False)
         self.statusBar().showMessage(f"{name.capitalize()} in progress…")
         thread.start()
         return True
@@ -489,6 +718,7 @@ class MainWindow(QMainWindow):
         self.train_button.setEnabled(True)
         self.validate_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
+        self._set_prediction_inputs_enabled(True)
         if self.close_when_idle:
             self.close()
 
@@ -496,6 +726,9 @@ class MainWindow(QMainWindow):
         self.train_log.append(message)
         self.statusBar().showMessage("Operation failed")
         self.training_status.setText(message)
+        if "replay" in self.jobs:
+            self.prediction_label.setText("Could not read this input")
+            self.prediction_details.setText(message)
         if not self.close_when_idle:
             QMessageBox.critical(self, "Operation failed", message)
 
@@ -507,6 +740,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Cancelled")
 
     def _progress(self, event):
+        if "replay" in self.jobs:
+            self.prediction_details.setText(event["message"])
+            self.statusBar().showMessage(event["message"])
+            return
         if "percent" in event:
             self.train_progress.setValue(round(event["percent"]))
         elapsed = int(event.get("elapsed_s", 0))
@@ -550,63 +787,63 @@ class MainWindow(QMainWindow):
             f"{len(catalog['recordings'])} recordings / {len(classes)} activities"
         )
         self.dataset_status.setText(
-            f"{len(catalog['recordings'])} usable · {len(invalid)} invalid · {sum(e['status'] == 'excluded' for e in catalog['files'])} raw/long companions"
+            f"{len(catalog['recordings'])} usable recordings · {len(classes)} activities. Raw/long companions are hidden."
+            + (
+                f" {len(invalid)} invalid files were excluded; see the full validation report."
+                if invalid
+                else ""
+            )
         )
+        self.usable_entries = [e for e in catalog["files"] if e["status"] == "usable"]
         rows = [
             [
-                e["status"],
-                e.get("activity", "—"),
+                e.get("activity", "—").replace("_", " ").title(),
                 e.get("trial", "—"),
                 f"{e['duration_s']:.1f}" if "duration_s" in e else "—",
                 f"{e['sample_rate_hz']:.1f}" if "sample_rate_hz" in e else "—",
                 e["file"],
             ]
-            for e in catalog["files"]
+            for e in self.usable_entries
         ]
         fill_table(self.dataset_table, rows)
         self.statusBar().showMessage("Dataset validation complete")
+        if rows:
+            self.dataset_table.selectRow(0)
+            self._plot_recording(0)
+        else:
+            self.validation_details.setText(
+                "No usable recordings found. Export validation to review missing columns, metadata, or invalid signals."
+            )
+            for axis in self.signal_canvas.axes:
+                axis.clear()
+            self.signal_canvas.draw_idle()
 
     def _plot_recording(self, row, _column=0):
-        if not self.catalog:
+        if not self.catalog or not 0 <= row < len(self.usable_entries):
             return
-        entry = self.catalog["files"][row]
-        if entry["status"] == "invalid":
-            self.validation_details.setText(entry["reason"])
-            return
+        entry = self.usable_entries[row]
         path = Path(entry["path"])
-        recordings = {r.path.name: r for r in self.catalog["recordings"]}
-        if path.name in recordings:
-            recording = recordings[path.name]
-            values = recording.samples
-            times = recording.times_s
-            diagnostics = f"Removed rows: edges {recording.edge_rows_removed}, interior {recording.interior_rows_removed}. Packet timestamp reversals: {recording.timing_reversals}; duplicates: {recording.timing_duplicates}."
-        else:
-            frame = pd.read_csv(path, comment="#")
-            if "channel" in frame:
-                series = [
-                    frame[frame.channel == i].filtered_mV.to_numpy()
-                    for i in range(1, 5)
-                ]
-                size = min(map(len, series))
-                values = np.column_stack([s[:size] for s in series])
-            else:
-                columns = [f"muscle{i}_raw_mV" for i in range(1, 5)]
-                values = frame[columns].dropna().to_numpy()
-            times = np.arange(len(values)) / 1000
-            diagnostics = "Companion signal preview; raw/long files are excluded from model training."
+        recordings = {r.path.resolve(): r for r in self.catalog["recordings"]}
+        recording = recordings[path.resolve()]
+        values = recording.samples
+        times = recording.times_s
+        diagnostics = f"Removed rows: edges {recording.edge_rows_removed}, interior {recording.interior_rows_removed}. Packet timestamp reversals: {recording.timing_reversals}; duplicates: {recording.timing_duplicates}."
         self.validation_details.setText(f"{path.name} · {diagnostics}")
         step = max(1, len(values) // 4000)
+        self.signal_canvas.activate_axes()
         for channel, axis in enumerate(self.signal_canvas.axes):
             axis.clear()
             axis.plot(
                 times[::step],
                 values[::step, channel],
                 linewidth=0.7,
+                color=CHANNEL_COLORS[channel],
                 label="Selected signal",
             )
             axis.set_ylabel(f"M{channel + 1}")
             axis.grid(alpha=0.2)
-        if self.raw_overlay.isChecked() and path.name in recordings:
+            axis.tick_params(labelbottom=channel == 3)
+        if self.raw_overlay.isChecked():
             raw_path = path.with_name(path.name.replace("_filtered.csv", "_raw.csv"))
             if raw_path.exists():
                 raw = (
@@ -679,6 +916,8 @@ class MainWindow(QMainWindow):
     def _training_finished(self, result):
         self._render_metrics(result.report)
         self.model_path = result.artifact_path
+        self.input_model.setText(str(self.model_path))
+        self._invalidate_prediction()
         self.replay_source.setText(f"Model: {self.model_path}")
         self.train_progress.setValue(100)
         self.tabs.setCurrentIndex(3)
@@ -730,6 +969,7 @@ class MainWindow(QMainWindow):
 
     def _set_figure(self, canvas, figure):
         old = canvas.figure
+        canvas.placeholder = None
         canvas.figure = figure
         figure.set_canvas(canvas)
         canvas.axes = np.asarray(figure.axes)
@@ -746,7 +986,7 @@ class MainWindow(QMainWindow):
             recording = model.get("recording_level", {}).get("accuracy")
             rows.append(
                 [
-                    name,
+                    MODEL_TITLES.get(name, name.replace("_", " ").title()),
                     f"{overall['accuracy']:.3f}",
                     f"{overall['macro_f1']:.3f}",
                     f"{model.get('mean_fold_macro_f1', overall['macro_f1']):.3f} ± {model.get('std_fold_macro_f1', 0):.3f}",
@@ -756,7 +996,9 @@ class MainWindow(QMainWindow):
         fill_table(self.results_table, rows)
         selected = report["selected_model"]
         score = report["models"][selected]["overall"]["macro_f1"]
-        self.model_metric.setText(selected.replace("_", " "))
+        self.model_metric.setText(
+            MODEL_TITLES.get(selected, selected.replace("_", " ").title())
+        )
         self.score_metric.setText(f"{score:.3f}")
         acceptance = report.get("acceptance", {})
         gate = (
@@ -768,17 +1010,22 @@ class MainWindow(QMainWindow):
             f"Submission gate: {gate} · target macro-F1 0.80 with improvement over both baselines"
         )
         self.result_summary.setText(
-            f"Selected: {selected} · macro-F1 {score:.3f} · {gate}"
+            f"Selected: {MODEL_TITLES.get(selected, selected)} · macro-F1 {score:.3f} · {gate}"
         )
         self.result_model.blockSignals(True)
         self.result_model.clear()
-        self.result_model.addItems(report["models"])
-        self.result_model.setCurrentText(selected)
+        for name in report["models"]:
+            self.result_model.addItem(
+                MODEL_TITLES.get(name, name.replace("_", " ").title()), name
+            )
+        self.result_model.setCurrentIndex(self.result_model.findData(selected))
         self.result_model.blockSignals(False)
         self._set_figure(self.dashboard_chart, comparison_figure(report))
         self._model_result_changed(selected)
 
     def _model_result_changed(self, name):
+        if self.metrics and name not in self.metrics["models"]:
+            name = self.result_model.currentData()
         if not self.metrics or name not in self.metrics["models"]:
             return
         model = self.metrics["models"][name]
@@ -837,15 +1084,58 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.model_path = Path(path)
-            self._prepare_replay_if_ready()
+            self.input_model.setText(path)
+            self._invalidate_prediction()
 
     def _choose_replay_csv(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Replay filtered CSV", str(self.data_dir), "CSV (*.csv)"
+            self,
+            "Choose a new filtered EMG recording",
+            str(self.data_dir),
+            "CSV (*.csv)",
         )
         if path:
-            self.csv_path = Path(path)
-            self._prepare_replay_if_ready()
+            self.input_csv.setText(path)
+
+    def _set_prediction_inputs_enabled(self, enabled):
+        for widget in (
+            self.input_csv,
+            self.input_rate,
+            self.choose_model_button,
+            self.choose_csv_button,
+            self.predict_button,
+        ):
+            widget.setEnabled(enabled)
+
+    def _input_csv_changed(self, text):
+        text = text.strip().strip('"')
+        self.csv_path = Path(text) if text else None
+        self._invalidate_prediction()
+
+    def _prediction_state(self, state):
+        self.prediction_card.setProperty("state", state)
+        self.prediction_card.style().unpolish(self.prediction_card)
+        self.prediction_card.style().polish(self.prediction_card)
+        self.prediction_card.update()
+
+    def _invalidate_prediction(self, *_):
+        self.replay_frame = self.replay_summary = self.replay_recording = None
+        self.replay_classes = []
+        self._reset_replay()
+        self.play_button.setEnabled(False)
+        self.export_prediction_button.setEnabled(False)
+        self.prediction_label.setText(
+            "Ready to predict" if self.csv_path else "Waiting for your recording"
+        )
+        self.prediction_details.setText(
+            "Select Predict activity to analyze this input.\nInput changes clear the previous result."
+        )
+        self._prediction_state("idle")
+        self.replay_label.setText("Replay not started")
+        self.replay_source.setText("No prediction for the current input yet.")
+        self.replay_canvas.show_placeholder(
+            "Load a recording to preview its four EMG channels."
+        )
 
     def _prepare_replay_if_ready(self):
         if self.jobs:
@@ -853,24 +1143,36 @@ class MainWindow(QMainWindow):
                 "Wait for the current operation before preparing replay."
             )
             return
-        self.replay_timer.stop()
-        self.play_button.setEnabled(False)
-        self.replay_frame = self.replay_summary = self.replay_recording = None
-        self.replay_index = 0
-        self.replay_table.setRowCount(0)
         if self.csv_path is None:
+            self.prediction_details.setText(
+                "Browse for a CSV or paste its path before predicting."
+            )
+            self.input_csv.setFocus()
             return
-        if not self.model_path.exists():
-            self.replay_label.setText("Choose an existing trained model first.")
+        if not self.model_path.is_file():
+            self.prediction_details.setText(
+                "Choose an existing trained .joblib model first."
+            )
+            return
+        if not self.csv_path.is_file():
+            self.prediction_details.setText(
+                "This CSV path does not exist. Please choose a recording file."
+            )
+            self.input_csv.setFocus()
             return
         model_path, csv_path = self.model_path, self.csv_path
-        self.replay_label.setText("Preparing recording…")
+        sample_rate = self.input_rate.value()
+        self._invalidate_prediction()
+        self.prediction_label.setText("Analyzing your recording…")
+        self.prediction_details.setText(
+            "Validating four channels and calculating activity probabilities."
+        )
 
         def prepare(progress, token):
             artifact = load_artifact(model_path)
-            return predict_recording(csv_path, artifact, progress, token), artifact[
-                "class_names"
-            ]
+            return predict_recording(
+                csv_path, artifact, progress, token, sample_rate_hz=sample_rate
+            ), artifact["class_names"]
 
         self._start_job("replay", prepare, self._replay_ready)
 
@@ -882,26 +1184,43 @@ class MainWindow(QMainWindow):
         self.replay_classes = classes
         self._reset_replay()
         self.play_button.setEnabled(True)
+        self.export_prediction_button.setEnabled(True)
+        summary = result.summary
+        accepted = summary["trial_accepted"]
+        activity = summary["trial_prediction"].replace("_", " ").title()
+        self.prediction_label.setText(activity if accepted else "Low confidence")
+        self.prediction_details.setText(
+            f"{'Predicted activity' if accepted else 'Most likely (not accepted)'}: {activity} · confidence {summary['trial_confidence']:.1%}\n"
+            f"{len(result.frame)} windows · {result.recording.sample_rate_hz:.0f} Hz · {'Above' if accepted else 'Below'} the model’s {summary['confidence_threshold']:.1%} confidence threshold"
+        )
+        self._prediction_state("accepted" if accepted else "uncertain")
+        self._draw_replay_signal(float(result.recording.times_s[-1]))
+        self._draw_probabilities(
+            [result.frame[f"probability_{c}"].mean() for c in classes],
+            "Recording probabilities",
+        )
         self.replay_source.setText(
             f"Model: {self.model_path.name} · CSV: {self.csv_path.name}"
         )
         self.replay_label.setText(
-            f"Ready · {len(result.frame)} rolling windows · final prediction appears after replay"
+            f"Ready · {len(result.frame)} windows · select Play replay to explore"
         )
-        self.statusBar().showMessage("Replay ready")
+        self.statusBar().showMessage(
+            "Prediction complete. Replay and export are optional."
+        )
 
     def _toggle_replay(self):
         if self.replay_frame is None:
             return
         if self.replay_timer.isActive():
             self.replay_timer.stop()
-            self.play_button.setText("Play")
+            self.play_button.setText("Play replay")
         else:
             if self.replay_index >= len(self.replay_frame):
                 self._reset_replay()
             self._set_replay_speed(self.speed.currentText())
             self.replay_timer.start()
-            self.play_button.setText("Pause")
+            self.play_button.setText("Pause replay")
 
     def _set_replay_speed(self, value):
         interval = {"0.5×": 1000, "1×": 500, "2×": 250, "Maximum": 20}[value]
@@ -915,16 +1234,38 @@ class MainWindow(QMainWindow):
         times = r.times_s[mask]
         values = r.samples[mask]
         step = max(1, len(times) // 2000)
+        self.replay_canvas.activate_axes()
         for channel, axis in enumerate(self.replay_canvas.axes):
             axis.clear()
             axis.plot(
-                times[::step], values[::step, channel], color="#2457a7", linewidth=0.7
+                times[::step],
+                values[::step, channel],
+                color=CHANNEL_COLORS[channel],
+                linewidth=0.7,
             )
             axis.set_xlim(max(0, seconds - 10), max(10, seconds))
             axis.set_ylabel(f"M{channel + 1}")
             axis.grid(alpha=0.2)
+            axis.tick_params(labelbottom=channel == 3)
         self.replay_canvas.axes[-1].set_xlabel("Acquisition time (s)")
         self.replay_canvas.draw_idle()
+
+    def _draw_probabilities(self, probabilities, title="Window probabilities"):
+        self.probability_canvas.activate_axes()
+        axis = self.probability_canvas.axes[0]
+        axis.clear()
+        best = int(np.argmax(probabilities))
+        axis.barh(
+            [c.replace("_", " ").title() for c in self.replay_classes],
+            probabilities,
+            color=[
+                "#0f766e" if i == best else "#a5b4fc" for i in range(len(probabilities))
+            ],
+        )
+        axis.set_xlim(0, 1)
+        axis.set_title(title, color="#334155")
+        axis.grid(axis="x", alpha=0.15)
+        self.probability_canvas.draw_idle()
 
     def _advance_replay(self):
         if self.replay_frame is None or self.replay_index >= len(self.replay_frame):
@@ -945,31 +1286,25 @@ class MainWindow(QMainWindow):
             self.replay_table.setItem(row, column, QTableWidgetItem(str(value)))
         self.replay_table.scrollToBottom()
         self.confidence_gauge.setValue(round(item.confidence * 100))
+        self.confidence_gauge.setFormat("Window confidence %p%")
         self.replay_label.setText(
             f"{item.predicted_activity.replace('_', ' ')} · confidence {item.confidence:.1%}"
         )
         self._draw_replay_signal(float(item.window_end_s))
-        axis = self.probability_canvas.axes[0]
-        axis.clear()
         probabilities = [item[f"probability_{c}"] for c in self.replay_classes]
-        axis.barh(
-            [c.replace("_", " ") for c in self.replay_classes],
-            probabilities,
-            color="#2457a7",
-        )
-        axis.set_xlim(0, 1)
-        axis.set_title("Class probability")
-        self.probability_canvas.draw_idle()
+        self._draw_probabilities(probabilities)
         self.replay_index += 1
         history = self.replay_frame.iloc[: self.replay_index]
         mapping = {c: i for i, c in enumerate(self.replay_classes)}
         mapping["low_confidence/unknown"] = len(self.replay_classes)
         axis = self.timeline_canvas.axes[0]
+        self.timeline_canvas.activate_axes()
         axis.clear()
         axis.step(
             history.window_end_s,
             [mapping[c] for c in history.predicted_activity],
             where="post",
+            color="#6366f1",
             label="Rolling",
         )
         axis.step(
@@ -977,6 +1312,7 @@ class MainWindow(QMainWindow):
             [mapping[c] for c in history.smoothed_activity],
             where="post",
             alpha=0.6,
+            color="#0f766e",
             label="Smoothed",
         )
         axis.set_yticks(range(len(mapping)), [c.replace("_", " ") for c in mapping])
@@ -994,17 +1330,35 @@ class MainWindow(QMainWindow):
     def _reset_replay(self):
         self.replay_timer.stop()
         self.replay_index = 0
-        self.play_button.setText("Play")
+        self.play_button.setText("Play replay")
         self.replay_table.setRowCount(0)
-        self.confidence_gauge.setValue(0)
+        self.confidence_gauge.setFormat(
+            "Recording confidence %p%" if self.replay_summary else "Confidence %p%"
+        )
+        self.confidence_gauge.setValue(
+            round(self.replay_summary["trial_confidence"] * 100)
+            if self.replay_summary
+            else 0
+        )
         self._draw_replay_signal(0)
         if self.replay_frame is not None:
             self.replay_label.setText(
                 f"Ready · {len(self.replay_frame)} rolling windows"
             )
-        for canvas in (self.probability_canvas, self.timeline_canvas):
-            canvas.axes[0].clear()
-            canvas.draw_idle()
+        self.probability_canvas.show_placeholder(
+            "Activity probabilities appear after prediction."
+        )
+        if self.replay_frame is not None:
+            self._draw_probabilities(
+                [
+                    self.replay_frame[f"probability_{c}"].mean()
+                    for c in self.replay_classes
+                ],
+                "Recording probabilities",
+            )
+        self.timeline_canvas.show_placeholder(
+            "Play replay to view the activity timeline."
+        )
 
     def _export_replay(self):
         if self.replay_frame is None:
