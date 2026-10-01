@@ -3,13 +3,13 @@ from pathlib import Path
 
 import numpy as np
 
-from emg_activitynet.data import load_recording, make_windows, parse_metadata
-from emg_activitynet.features import (
+from emg_activitynet.data.features import (
     ENHANCED_FEATURE_NAMES,
     FEATURE_NAMES,
     extract_enhanced_features,
     extract_features,
 )
+from emg_activitynet.data.recordings import load_recording, make_windows, parse_metadata
 
 
 class DataPipelineTests(unittest.TestCase):

@@ -3,6 +3,8 @@
 /artifacts_v1
 __pycache__/
 .pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
 .test_tmp/
 .venv/
 

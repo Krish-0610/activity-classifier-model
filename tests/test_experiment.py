@@ -4,23 +4,31 @@ import io
 import json
 import tempfile
 import unittest
+from contextlib import chdir
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from emg_activitynet.artifacts import load_artifact
-from emg_activitynet.data import load_recording, make_windows, resample_recording
-from emg_activitynet.experiment import (
+from emg_activitynet.data.features import extract_enhanced_features
+from emg_activitynet.data.recordings import (
+    load_recording,
+    make_windows,
+    resample_recording,
+)
+from emg_activitynet.inference.replay import predict_probabilities, predict_recording
+from emg_activitynet.models.artifacts import load_artifact
+from emg_activitynet.models.classifiers import fit_cnn, predict_cnn_proba, require_torch
+from emg_activitynet.paths import PROJECT_ROOT
+from emg_activitynet.training.experiment import (
     CancelToken,
     ExperimentCancelled,
     ExperimentConfig,
+    checkpoint_keys,
     prepare_data,
     run_experiment,
 )
-from emg_activitynet.features import extract_enhanced_features
-from emg_activitynet.models import fit_cnn, predict_cnn_proba, require_torch
-from emg_activitynet.replay import predict_probabilities, predict_recording
 
 
 def write_recording(path, activity="a", trial=1, fs=500):
@@ -46,6 +54,15 @@ def write_recording(path, activity="a", trial=1, fs=500):
 
 
 class ExperimentIntegrationTests(unittest.TestCase):
+    def test_resume_recognizes_repository_relative_paths_from_another_directory(self):
+        config = ExperimentConfig(data_dir="data")
+        with chdir(PROJECT_ROOT):
+            relative_keys = checkpoint_keys(config, "same-dataset")
+        absolute_config = replace(config, data_dir=str(PROJECT_ROOT / "data"))
+        with tempfile.TemporaryDirectory() as temporary, chdir(temporary):
+            absolute_keys = checkpoint_keys(absolute_config, "same-dataset")
+        self.assertIn(relative_keys[1], absolute_keys)
+
     def test_resampling_and_artifact_inference_are_consistent(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

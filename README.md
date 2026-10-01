@@ -4,6 +4,43 @@ A Python/PyQt6 submission project for activity recognition from four filtered EM
 
 The supplied dataset contains 27 recordings from participant P002: nine activities × three trials. Raw and long-format companions bring the folder to 81 CSVs. Classes are discovered from metadata rather than hardcoded in the application.
 
+## Project layout
+
+```text
+emg_activitynet/
+    data/          # CSV loading, validation, resampling, windows, and features
+    models/        # Classifiers, portable bundles, and artifact loading
+    training/      # Experiment configuration, nested evaluation, and CLI
+    inference/     # Recording prediction and CSV replay
+    evaluation/    # Report export and charts
+    ui/            # PyQt6 application and SVG assets
+    paths.py       # Shared repository root for GUI defaults and resume paths
+    gui.py         # Desktop launch command
+    train.py       # Training launch command
+    replay.py      # Replay launch command
+docs/              # Submission guide and original implementation plan
+notebooks/         # Signal exploration and saved-results analysis
+tests/             # Data, model, experiment, inference, and GUI checks
+data/              # Local dataset (ignored by Git)
+artifacts_v1/      # Generated models, metrics, and reports (ignored by Git)
+```
+
+Run the commands below from the repository root. The launch modules delegate to
+the organized packages, so existing commands and `launch_gui.py` still work.
+Use the implementation modules for Python imports, such as
+`emg_activitynet.training.experiment`, `emg_activitynet.data.features`, and
+`emg_activitynet.models.artifacts`. The `emg_activitynet.data` and
+`emg_activitynet.models` package exports preserve recording/model imports,
+including the `CNNBundle` path used by existing saved models.
+
+Open [signal exploration](notebooks/plot_emg_signals.ipynb) or
+[results analysis](notebooks/results_report.ipynb) with the notebook kernel started
+in the repository root or `notebooks/`. Both notebooks locate the repository's
+data and artifacts independently of those two working directories. Results
+analysis reads `artifacts_v1/metrics.json`; change its `ARTIFACT_DIR` to inspect
+a quick preview or another output directory. The original design is in
+[docs/plan.md](docs/plan.md).
+
 ## Setup and launch
 
 Use Python 3.11–3.13 on Windows. From the repository folder:
@@ -127,4 +164,4 @@ python -m unittest discover -s tests -v
 
 The experiment is a within-person, across-trial proof of concept. Overlapping windows are correlated, and three trials from one participant cannot establish population performance or statistical significance. Model-family selection uses outer CV scores; independent future sessions are needed for confirmation. Replaying the final model on one of its training recordings is a functional demonstration; use out-of-fold scores for performance claims.
 
-See [SUBMISSION.md](SUBMISSION.md) for the observed benchmark, viva/demo sequence, and submission checklist.
+See [docs/SUBMISSION.md](docs/SUBMISSION.md) for the observed benchmark, viva/demo sequence, and submission checklist.

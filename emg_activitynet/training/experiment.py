@@ -15,9 +15,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .data import combine_windows, load_dataset, make_windows, resample_recording
-from .features import ENHANCED_FEATURE_NAMES, extract_enhanced_features
-from .models import (
+from ..data.features import ENHANCED_FEATURE_NAMES, extract_enhanced_features
+from ..data.recordings import (
+    combine_windows,
+    load_dataset,
+    make_windows,
+    resample_recording,
+)
+from ..models.classifiers import (
     fit_cnn,
     fit_temperature,
     make_extra_trees,
@@ -26,6 +31,7 @@ from .models import (
     require_torch,
     temperature_scale,
 )
+from ..paths import PROJECT_ROOT
 
 MODEL_NAMES = (
     "feature_random_forest",
@@ -161,7 +167,7 @@ def checkpoint_keys(config, dataset_hash):
     resolved = Path(config.data_dir).resolve()
     aliases = [str(resolved), config.data_dir]
     try:
-        aliases.append(str(resolved.relative_to(Path(__file__).resolve().parents[1])))
+        aliases.append(str(resolved.relative_to(PROJECT_ROOT)))
     except ValueError:
         pass
     keys = []
@@ -800,7 +806,7 @@ def run_experiment(
         prediction_frame[f"prediction_{name}"] = np.asarray(classes)[p.argmax(1)]
         prediction_frame[f"confidence_{name}"] = p.max(1)
     prediction_frame.to_csv(output / "out_of_fold_predictions.csv", index=False)
-    from .reporting import export_report
+    from ..evaluation.reporting import export_report
 
     export_report(report, output / "report")
     emit(

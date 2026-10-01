@@ -4,7 +4,9 @@ import importlib.util
 import os
 import time
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -16,13 +18,13 @@ class GuiTests(unittest.TestCase):
     def setUpClass(cls):
         from PyQt6.QtWidgets import QApplication
 
-        from emg_activitynet.gui import configure_application_font
+        from emg_activitynet.ui.application import configure_application_font
 
         cls.app = QApplication.instance() or QApplication([])
         configure_application_font(cls.app)
 
     def setUp(self):
-        from emg_activitynet.gui import MainWindow
+        from emg_activitynet.ui.application import MainWindow
 
         self.window = MainWindow(auto_load=False)
 
@@ -53,10 +55,26 @@ class GuiTests(unittest.TestCase):
         )
         self.assertTrue(self.window.train_button.isEnabled())
 
+    def test_default_paths_and_icons_work_from_another_directory(self):
+        from emg_activitynet.paths import PROJECT_ROOT
+        from emg_activitynet.ui.application import STYLE, MainWindow
+
+        with TemporaryDirectory() as temporary, chdir(temporary):
+            other = MainWindow(auto_load=False)
+            try:
+                self.assertEqual(other.data_dir, PROJECT_ROOT / "data")
+                self.assertEqual(other.output_dir, PROJECT_ROOT / "artifacts_v1")
+                for icon in ("check", "down", "up"):
+                    path = PROJECT_ROOT / "emg_activitynet/ui/assets" / f"{icon}.svg"
+                    self.assertTrue(path.is_file())
+                    self.assertIn(path.as_posix(), STYLE)
+            finally:
+                other.close()
+
     def test_light_theme_overrides_dark_system_palette(self):
         from PyQt6.QtGui import QColor, QPalette
 
-        from emg_activitynet.gui import MainWindow
+        from emg_activitynet.ui.application import MainWindow
 
         dark = QPalette()
         dark.setColor(QPalette.ColorRole.Base, QColor("#202020"))
@@ -117,8 +135,8 @@ class GuiTests(unittest.TestCase):
         )
 
     def test_low_confidence_result_is_not_presented_as_accepted(self):
-        from emg_activitynet.artifacts import load_artifact
-        from emg_activitynet.replay import predict_recording
+        from emg_activitynet.inference.replay import predict_recording
+        from emg_activitynet.models.artifacts import load_artifact
 
         artifact = load_artifact("artifacts/emg_activitynet_model.joblib")
         result = predict_recording(
@@ -142,7 +160,7 @@ class GuiTests(unittest.TestCase):
         self.assertIn("does not exist", self.window.prediction_details.text())
         self.assertFalse(self.window.jobs)
         self.window.input_csv.setText("data/emg_P002_trial3_walking_raw.csv")
-        with patch("emg_activitynet.gui.QMessageBox.critical") as dialog:
+        with patch("emg_activitynet.ui.application.QMessageBox.critical") as dialog:
             self.window._prepare_replay_if_ready()
             self.pump_until(lambda: not self.window.jobs)
             self.assertTrue(dialog.called)
@@ -157,7 +175,7 @@ class GuiTests(unittest.TestCase):
         def fail(progress, token):
             raise ValueError("Invalid recording")
 
-        with patch("emg_activitynet.gui.QMessageBox.critical") as dialog:
+        with patch("emg_activitynet.ui.application.QMessageBox.critical") as dialog:
             self.window._start_job("validation", fail, lambda _: None)
             self.pump_until(lambda: not self.window.jobs)
             self.assertIn("Invalid recording", self.window.training_status.text())
@@ -176,8 +194,8 @@ class GuiTests(unittest.TestCase):
         self.assertIn("Cancelled", self.window.training_status.text())
 
     def test_replay_play_pause_reset(self):
-        from emg_activitynet.artifacts import load_artifact
-        from emg_activitynet.replay import predict_recording
+        from emg_activitynet.inference.replay import predict_recording
+        from emg_activitynet.models.artifacts import load_artifact
 
         result = predict_recording(
             "data/emg_P002_trial3_walking_filtered.csv",

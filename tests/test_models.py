@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -15,10 +16,32 @@ TORCH_AVAILABLE = importlib.util.find_spec("torch") is not None
     SKLEARN_AVAILABLE, "scikit-learn and joblib are optional training dependencies"
 )
 class ModelArtifactTests(unittest.TestCase):
+    def test_legacy_cnn_bundle_import_path_remains_loadable(self):
+        import joblib
+
+        from emg_activitynet.models.classifiers import CNNBundle
+
+        bundle = CNNBundle(
+            state_dict={},
+            mean=np.zeros((1, 4, 1), dtype=np.float32),
+            std=np.ones((1, 4, 1), dtype=np.float32),
+            n_classes=2,
+        )
+        buffer = io.BytesIO()
+        # Earlier artifacts store this module path in their pickle payload.
+        with patch.object(CNNBundle, "__module__", "emg_activitynet.models"):
+            joblib.dump({"cnn_bundle": bundle}, buffer)
+        buffer.seek(0)
+        loaded = joblib.load(buffer)["cnn_bundle"]
+        self.assertIsInstance(loaded, CNNBundle)
+        self.assertEqual(loaded.n_classes, 2)
+        np.testing.assert_array_equal(loaded.mean, bundle.mean)
+        np.testing.assert_array_equal(loaded.std, bundle.std)
+
     def test_random_forest_artifact_round_trip_preserves_probabilities(self):
         import joblib
 
-        from emg_activitynet.models import make_random_forest
+        from emg_activitynet.models.classifiers import make_random_forest
 
         features = np.vstack([np.zeros((4, 3)), np.ones((4, 3))])
         labels = np.array([0] * 4 + [1] * 4)
@@ -31,7 +54,7 @@ class ModelArtifactTests(unittest.TestCase):
         np.testing.assert_allclose(before, after)
 
     def test_extra_trees_returns_normalized_probabilities(self):
-        from emg_activitynet.models import make_extra_trees
+        from emg_activitynet.models.classifiers import make_extra_trees
 
         features = np.vstack([np.zeros((4, 5)), np.ones((4, 5))])
         labels = np.array([0] * 4 + [1] * 4)
@@ -49,7 +72,7 @@ class CNNShapeTests(unittest.TestCase):
     def test_cnn_accepts_four_channel_windows(self):
         import torch
 
-        from emg_activitynet.models import build_cnn
+        from emg_activitynet.models.classifiers import build_cnn
 
         logits = build_cnn(9)(torch.zeros((2, 4, 1000)))
         self.assertEqual(tuple(logits.shape), (2, 9))

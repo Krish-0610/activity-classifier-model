@@ -44,7 +44,7 @@ The original Random Forest also achieves 100% recording-level accuracy under pro
 
 ## Files to submit
 
-Include source code, `requirements.txt`, `requirements-lock.txt`, README, this guide, tests, the permitted dataset, and the generated `artifacts_v1` directory. Data and generated artifacts are intentionally ignored by Git; include them explicitly when assembling the submission folder.
+Include `emg_activitynet/`, `launch_gui.py`, `requirements.txt`, `requirements-lock.txt`, [README](../README.md), `docs/`, `notebooks/`, tests, the permitted dataset, and the generated `artifacts_v1` directory. Paths and commands in this guide are relative to the repository root. Data and generated artifacts are intentionally ignored by Git; include them explicitly when assembling the submission folder.
 
 The artifact format version is 2 because it extends the earlier serialization contract. The project/product version is 1.0.0.
 

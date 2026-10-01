@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from emg_activitynet.data import (
+from emg_activitynet.data.recordings import (
     MUSCLE_COLUMNS,
     load_prediction_recording,
     load_recording,
@@ -43,7 +43,7 @@ class PredictionInputTests(unittest.TestCase):
         self.frame.to_csv(self.path, index=False)
         with (
             patch(
-                "emg_activitynet.data.parse_metadata",
+                "emg_activitynet.data.recordings.parse_metadata",
                 return_value={"exercise": "walking", "trial_no": "1"},
             ),
             self.assertRaisesRegex(ValueError, "datetime_local"),
@@ -67,8 +67,8 @@ class PredictionInputTests(unittest.TestCase):
             load_prediction_recording(self.path, 1000)
 
     def test_unlabelled_file_runs_through_saved_model(self):
-        from emg_activitynet.artifacts import load_artifact
-        from emg_activitynet.replay import predict_recording
+        from emg_activitynet.inference.replay import predict_recording
+        from emg_activitynet.models.artifacts import load_artifact
 
         self.frame.to_csv(self.path, index=False)
         result = predict_recording(
