@@ -7,4 +7,7 @@ __pycache__/
 .ipynb_checkpoints/
 .test_tmp/
 .venv/
-
+/notebooks
+/docs
+/tmp
+/output
