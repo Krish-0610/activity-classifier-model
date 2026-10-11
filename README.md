@@ -1,6 +1,6 @@
 # EMG-ActivityNet v1
 
-A Python/PyQt6 submission project for activity recognition from four filtered EMG channels. The application covers dataset validation, signal exploration, training, evaluation, model artifacts, report export, and CSV replay. It runs on CPU.
+A Python/PyQt6 submission project for activity recognition from four filtered EMG channels. The desktop GUI is now a prediction-only workspace: select a recording, predict its activity, and explore the signal and model outputs. It runs on CPU. Existing training and evaluation modules remain available from Python/CLI, but their GUI controls have been removed; future training and raw-data filtering are deferred.
 
 The supplied dataset contains 27 recordings from participant P002: nine activities × three trials. Raw and long-format companions bring the folder to 81 CSVs. Classes are discovered from metadata rather than hardcoded in the application.
 
@@ -60,7 +60,7 @@ To reproduce the saved benchmark environment exactly, install CPU PyTorch and us
 
 If dependencies are already installed, launch with `python -m emg_activitynet.gui` or double-click `launch_gui.py`.
 
-The GUI defaults to the repository's `data` and `artifacts_v1` directories even when launched from another working directory. Its light theme uses explicit foreground/background colors, independent of Windows dark mode. Validation loads in a background worker. **Recordings** shows only validated, usable filtered files (27 in the supplied dataset); raw/long companions and invalid files are omitted from the table but retained in the full validation export. Select a row to inspect its four color-coded channels; enable the raw comparison checkbox to inspect filtering.
+The GUI defaults to the repository's `data` and `artifacts_v1` directories even when launched from another working directory. Its light theme uses explicit foreground/background colors, independent of Windows dark mode, with bundled fonts, indigo/teal accents, and spaced cards. It does not scan or display the dataset on startup. Choose only the recording you want to predict. On wide windows, signal plots and class probabilities sit side by side; compact windows stack them and scroll.
 
 ## Model pipeline
 
@@ -91,7 +91,7 @@ Malformed timestamps, nonnumeric/infinite values, mostly incomplete signals, dup
 python -m emg_activitynet.train --data-dir data --output-dir artifacts_v1
 ```
 
-Submission defaults: 300 RF trees, 700/1,000 ExtraTrees search, up to 80 temporal epochs with patience 10, 15 baseline CNN epochs, batch size 32, three DL seeds, and two CPU threads. The measured development run took approximately 32 minutes; CPU speed affects runtime. Progress is printed during training. Completed outer folds are checkpointed and reused when settings and data match; `--no-resume` starts fresh. The GUI provides progress, logs, cancellation, and safe closing while a worker is active.
+Submission defaults: 300 RF trees, 700/1,000 ExtraTrees search, up to 80 temporal epochs with patience 10, 15 baseline CNN epochs, batch size 32, three DL seeds, and two CPU threads. The measured development run took approximately 32 minutes; CPU speed affects runtime. Progress is printed during training. Completed outer folds are checkpointed and reused when settings and data match; `--no-resume` starts fresh. Training is CLI-only; it is not part of the current prediction GUI.
 
 For a small development run:
 
@@ -101,7 +101,7 @@ python -m emg_activitynet.train --profile quick
 
 Quick outputs go to `artifacts_v1/preview` by default. They use one DL seed, eight maximum epochs, smaller forests, and a reduced tree search. They are not the submission benchmark.
 
-Save/load settings through the GUI or pass an `ExperimentConfig` JSON:
+Pass an `ExperimentConfig` JSON to the CLI:
 
 ```powershell
 python -m emg_activitynet.train --config artifacts_v1/experiment_config.json --json-progress
@@ -119,11 +119,11 @@ Explicit flags override JSON settings. `--models` can select candidates; the ens
 - `experiment_config.json` and `checkpoint.json`: reproducibility and resume state.
 - `report/`: a Markdown results summary, JSON/CSV tables, and PNG comparison/confusion/calibration/learning/importance charts.
 
-Evaluation pages let you choose any model, inspect folds and per-class performance, and export the report. Existing format-version-1 Random Forest and CNN artifacts remain readable. Model files use joblib/pickle and should come from trusted sources.
+Evaluation outputs remain inspectable through the Python reporting modules and notebooks, not GUI pages. Existing format-version-1 Random Forest and CNN artifacts remain readable. Model files use joblib/pickle and should come from trusted sources.
 
 ## Predict a new recording
 
-Open **Predict activity**, choose a trusted saved model and a new CSV (or paste its path), then select **Predict activity**. The result card immediately shows the recording's predicted activity, confidence, window count, and acceptance status. Low-confidence results are explicitly marked rather than presented as accepted activities. Inference runs in the background; changing the input, model, or sample rate clears the old result.
+Choose a trusted saved model and a new filtered CSV using **Browse recording**, paste its path, or drag and drop the CSV into the window. Select **Predict activity**. The result card shows the recording's predicted activity, model confidence, and acceptance status, with separate duration, model-rate, and window-count cards. Low-confidence results are explicitly marked rather than presented as accepted activities. Inference runs in the background with progress and cancellation; closing waits safely for the current batch. Changing the input, model, or sample rate clears the old result.
 
 CSV inputs must contain four already-filtered EMG channels in mV:
 
@@ -133,6 +133,18 @@ muscle1_filtered_mV,muscle2_filtered_mV,muscle3_filtered_mV,muscle4_filtered_mV
 
 Activity/trial comments are optional for prediction. If `datetime_local` exists, timestamps determine the input sampling rate. Otherwise, enter the actual acquisition rate in the GUI (default: 1,000 Hz). Inputs are resampled to the saved model's rate. Do not upload raw EMG under filtered column names. Training still requires labelled exercise/trial metadata and timestamps.
 
+Raw-data filtering and a raw-trained model are not implemented in this GUI update. Use already-filtered measurements in the same units and channel order as the collected data. The saved model and its preprocessing have not changed.
+
+The prediction workspace provides:
+
+- **Signals:** four color-coded muscle channels in mV. Each channel has an independent amplitude scale; display reduction preserves local extrema without changing inference samples.
+- **Spectrum:** Welch power density in mV²/Hz at the model's input rate.
+- **Activity timeline:** per-window confidence, rejection threshold, accepted/low-confidence decisions, and a separately labelled smoothed estimate.
+- **Window results:** timestamps, decisions, confidence percentages, smoothed estimates, and acceptance flags for this input only.
+- **Class probabilities:** zero-based percentage bars, averaged over the recording or updated to the current window during playback.
+
+The recording result averages window probabilities and may hide changing activities; use the timeline for mixed recordings. Confidence is not measured accuracy on a fresh session.
+
 ## Replay
 
 ```powershell
@@ -141,7 +153,7 @@ python -m emg_activitynet.replay data/emg_P002_trial3_walking_filtered.csv --mod
 
 This writes rolling probabilities/predictions to `artifacts_v1/replay_predictions.csv` and recording aggregation to `artifacts_v1/replay_summary.json`.
 
-After prediction in the GUI, replay is optional: use Play replay/Pause replay/Reset and 0.5×/1×/2×/maximum speed. Signals, class probability bars, window confidence, rolling/smoothed activity timelines, and the prediction table update as windows are revealed. The complete recording result stays visible in its separate card. Export predictions saves CSV and JSON. The prediction screen scrolls at smaller window sizes to keep plots readable.
+After prediction in the GUI, playback is optional: use **Play recording**, pause/resume, **Show full recording**, and 0.5×/1×/2×/maximum speed. Signals show a rolling ten-second view; probabilities, timelines, and table rows update as windows are revealed. This is prerecorded playback, not live sensor acquisition. The complete recording result stays visible in its separate card. **Export predictions** saves the complete predictions CSV and summary JSON. **Save chart** exports the active signal, spectrum, or timeline plot to PNG.
 
 `low_confidence/unknown` means a known-class prediction fell below the out-of-fold fifth-percentile confidence threshold. It does not validate recognition of genuinely unseen activities.
 
