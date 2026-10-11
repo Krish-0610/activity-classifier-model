@@ -1,6 +1,7 @@
-"""Exercise Qt workers and replay state transitions without opening windows."""
+"""Check the prediction-only Qt workspace and its worker lifecycle."""
 
 import importlib.util
+import json
 import os
 import time
 import unittest
@@ -18,10 +19,14 @@ class GuiTests(unittest.TestCase):
     def setUpClass(cls):
         from PyQt6.QtWidgets import QApplication
 
+        from emg_activitynet.paths import PROJECT_ROOT
         from emg_activitynet.ui.application import configure_application_font
 
         cls.app = QApplication.instance() or QApplication([])
         configure_application_font(cls.app)
+        cls.root = PROJECT_ROOT
+        cls.csv = cls.root / "data/emg_P002_trial3_walking_filtered.csv"
+        cls.model = cls.root / "artifacts/emg_activitynet_model.joblib"
 
     def setUp(self):
         from emg_activitynet.ui.application import MainWindow
@@ -31,194 +36,237 @@ class GuiTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
         self.pump_until(lambda: not self.window.jobs)
+        self.app.processEvents()
 
-    def pump_until(self, condition, timeout=20):
+    def pump_until(self, condition, timeout=25):
         deadline = time.monotonic() + timeout
         while not condition() and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(0.01)
         self.assertTrue(condition(), "Qt worker did not finish")
 
-    def test_background_dataset_validation_populates_table(self):
-        self.window._load_dataset()
+    def predict(self):
+        if not self.csv.exists() or not self.model.exists():
+            self.skipTest("Local demonstration recording/model not available")
+        self.window.model_path = self.model
+        self.window.input_csv.setText(str(self.csv))
+        self.window._prepare_replay_if_ready()
+        self.assertFalse(self.window.input_csv.isEnabled())
+        self.assertFalse(self.window.predict_button.isEnabled())
+        self.assertTrue(self.window.cancel_button.isEnabled())
         self.pump_until(lambda: not self.window.jobs)
-        self.assertEqual(len(self.window.catalog["recordings"]), 27)
-        self.assertEqual(self.window.dataset_table.rowCount(), 27)
-        self.assertEqual(len(self.window.catalog["files"]), 81)
-        self.assertTrue(
-            all(e["status"] == "usable" for e in self.window.usable_entries)
-        )
-        self.window._plot_recording(26)
-        self.assertIn(
-            self.window.usable_entries[26]["file"],
-            self.window.validation_details.text(),
-        )
-        self.assertTrue(self.window.train_button.isEnabled())
+        self.assertIsNotNone(self.window.replay_frame, self.window.input_status.text())
 
-    def test_default_paths_and_icons_work_from_another_directory(self):
-        from emg_activitynet.paths import PROJECT_ROOT
-        from emg_activitynet.ui.application import STYLE, MainWindow
+    def test_prediction_only_no_dataset_scan_or_training_controls(self):
+        from PyQt6.QtWidgets import QTabWidget
+
+        self.assertFalse(hasattr(self.window, "train_button"))
+        self.assertFalse(hasattr(self.window, "dataset_table"))
+        self.assertFalse(hasattr(self.window, "catalog"))
+        self.assertEqual(len(self.window.findChildren(QTabWidget)), 1)
+        tabs = self.window.analysis_tabs
+        self.assertEqual(
+            [tabs.tabText(i) for i in range(tabs.count())],
+            ["Signals", "Spectrum", "Activity timeline", "Window results"],
+        )
+        self.assertFalse(self.window.jobs)
+        self.assertFalse(self.window.predict_button.isEnabled())
+        self.assertFalse(self.window.export_button.isEnabled())
+        self.assertIsNone(self.window.replay_frame)
+
+    def test_defaults_and_icons_independent_of_working_directory(self):
+        from emg_activitynet.ui.application import MainWindow
+        from emg_activitynet.ui.theme import STYLE
 
         with TemporaryDirectory() as temporary, chdir(temporary):
-            other = MainWindow(auto_load=False)
+            other = MainWindow()
             try:
-                self.assertEqual(other.data_dir, PROJECT_ROOT / "data")
-                self.assertEqual(other.output_dir, PROJECT_ROOT / "artifacts_v1")
-                for icon in ("check", "down", "up"):
-                    path = PROJECT_ROOT / "emg_activitynet/ui/assets" / f"{icon}.svg"
-                    self.assertTrue(path.is_file())
-                    self.assertIn(path.as_posix(), STYLE)
+                self.assertEqual(
+                    other.model_path,
+                    self.root / "artifacts_v1/emg_activitynet_model.joblib",
+                )
+                self.assertEqual(other.data_dir, self.root / "data")
+                for icon in ("down", "up"):
+                    self.assertIn(
+                        (
+                            self.root / f"emg_activitynet/ui/assets/{icon}.svg"
+                        ).as_posix(),
+                        STYLE,
+                    )
             finally:
                 other.close()
 
-    def test_light_theme_overrides_dark_system_palette(self):
+    def test_theme_overrides_system_dark_palette(self):
         from PyQt6.QtGui import QColor, QPalette
 
         from emg_activitynet.ui.application import MainWindow
 
         dark = QPalette()
         dark.setColor(QPalette.ColorRole.Base, QColor("#202020"))
-        dark.setColor(QPalette.ColorRole.Text, QColor("#ffffff"))
+        dark.setColor(QPalette.ColorRole.Text, QColor("#202020"))
         self.app.setPalette(dark)
-        other = MainWindow(auto_load=False)
-        other.show()
-        self.app.processEvents()
-        for widget in (
-            other.input_csv,
-            other.profile,
-            other.train_log,
-            other.dataset_table,
-        ):
-            palette = widget.palette()
-            text = palette.color(QPalette.ColorRole.Text)
-            base = palette.color(QPalette.ColorRole.Base)
-            self.assertLess(text.lightness(), 100)
-            self.assertGreater(base.lightness(), 220)
-        other.close()
+        other = MainWindow()
+        try:
+            self.assertEqual(
+                self.app.palette().color(QPalette.ColorRole.Base).name(), "#ffffff"
+            )
+            self.assertNotEqual(
+                self.app.palette().color(QPalette.ColorRole.Text),
+                self.app.palette().color(QPalette.ColorRole.Base),
+            )
+            self.assertTrue(other.model_display.isReadOnly())
+        finally:
+            other.close()
 
-    def test_predict_input_runs_in_background_and_clears_stale_result(self):
-        self.window.model_path = Path("artifacts/emg_activitynet_model.joblib")
-        self.window.input_model.setText(str(self.window.model_path))
-        self.window.input_csv.setText("data/emg_P002_trial3_walking_filtered.csv")
-        self.window._prepare_replay_if_ready()
-        self.assertFalse(self.window.predict_button.isEnabled())
-        self.assertFalse(self.window.input_csv.isEnabled())
-        self.pump_until(lambda: not self.window.jobs)
-        self.assertEqual(self.window.prediction_label.text(), "Walking")
-        self.assertIn("confidence", self.window.prediction_details.text())
-        self.assertGreater(self.window.confidence_gauge.value(), 0)
-        self.assertTrue(self.window.play_button.isEnabled())
-        self.assertTrue(self.window.export_prediction_button.isEnabled())
-        self.assertTrue(self.window.predict_button.isEnabled())
+    def test_prediction_and_input_change_invalidate_all_results(self):
+        self.predict()
+        self.assertTrue(self.window.input_csv.isEnabled())
+        self.assertTrue(self.window.export_button.isEnabled())
+        self.assertEqual(self.window.progress.value(), 100)
         self.assertEqual(len(self.window.probability_canvas.axes[0].patches), 9)
-        self.window._toggle_replay()
-        self.window.input_csv.setText("another_recording.csv")
-        self.assertFalse(self.window.replay_timer.isActive())
+        self.assertEqual(len(self.window.signal_canvas.axes), 4)
+        self.assertEqual(
+            self.window.prediction_table.rowCount(), len(self.window.replay_frame)
+        )
+        self.window.input_rate.setValue(999)
         self.assertIsNone(self.window.replay_frame)
-        self.assertFalse(self.window.play_button.isEnabled())
-        self.assertFalse(self.window.export_prediction_button.isEnabled())
-        self.assertEqual(self.window.prediction_label.text(), "Ready to predict")
+        self.assertEqual(self.window.prediction_table.rowCount(), 0)
+        self.assertFalse(self.window.export_button.isEnabled())
+        self.assertEqual(self.window.confidence_label.text(), "—")
+        self.assertFalse(self.window.replay_timer.isActive())
 
-    def test_prediction_page_scrolls_instead_of_clipping_small_screens(self):
-        from PyQt6.QtWidgets import QScrollArea
+    def test_small_window_scrolls_without_squeezing_signal_plot(self):
+        from PyQt6.QtWidgets import QBoxLayout
 
-        self.window.tabs.setCurrentIndex(4)
-        self.window.resize(1080, 820)
+        self.window.resize(920, 640)
         self.window.show()
         self.app.processEvents()
-        page = self.window.tabs.currentWidget()
-        self.assertIsInstance(page, QScrollArea)
-        self.assertGreater(page.verticalScrollBar().maximum(), 0)
-        self.assertGreaterEqual(self.window.replay_canvas.height(), 320)
+        self.assertGreater(self.window.scroll.verticalScrollBar().maximum(), 0)
+        self.assertGreaterEqual(self.window.signal_canvas.height(), 380)
         self.assertEqual(
-            self.window.prediction_label.text(), "Waiting for your recording"
+            self.window.plot_layout.direction(), QBoxLayout.Direction.TopToBottom
+        )
+        self.window.resize(1440, 980)
+        self.app.processEvents()
+        self.assertEqual(
+            self.window.plot_layout.direction(), QBoxLayout.Direction.LeftToRight
         )
 
-    def test_low_confidence_result_is_not_presented_as_accepted(self):
-        from emg_activitynet.inference.replay import predict_recording
-        from emg_activitynet.models.artifacts import load_artifact
+    def test_low_confidence_not_presented_as_accepted(self):
+        self.predict()
+        from emg_activitynet.inference.replay import ReplayResult
 
-        artifact = load_artifact("artifacts/emg_activitynet_model.joblib")
-        result = predict_recording(
-            "data/emg_P002_trial3_walking_filtered.csv", artifact
+        summary = dict(
+            self.window.replay_summary,
+            trial_confidence=0.15,
+            trial_accepted=False,
+            confidence_threshold=0.75,
         )
-        result.summary.update(
-            trial_accepted=False, trial_confidence=0.15, confidence_threshold=0.75
+        result = ReplayResult(
+            self.window.replay_frame, summary, self.window.replay_recording
         )
-        self.window.csv_path = Path("data/emg_P002_trial3_walking_filtered.csv")
-        self.window._replay_ready((result, artifact["class_names"]))
-        self.assertEqual(self.window.prediction_label.text(), "Low confidence")
+        self.window._replay_ready(result)
+        self.assertEqual(self.window.result_card.property("state"), "uncertain")
+        self.assertIn("Low confidence", self.window.prediction_label.text())
         self.assertIn("not accepted", self.window.prediction_details.text())
-        self.assertEqual(self.window.prediction_card.property("state"), "uncertain")
+        self.assertEqual(self.window.confidence_label.text(), "15.0%")
 
-    def test_prediction_input_errors_are_actionable_and_recover(self):
+    def test_missing_input_and_raw_input_have_inline_errors(self):
         self.window._prepare_replay_if_ready()
-        self.assertIn("Browse for a CSV", self.window.prediction_details.text())
-        self.window.model_path = Path("artifacts/emg_activitynet_model.joblib")
-        self.window.input_csv.setText("not_a_real_file.csv")
+        self.assertIn("existing filtered CSV", self.window.prediction_details.text())
+        if not self.model.exists():
+            self.skipTest("Local model not available")
+        raw = self.root / "data/emg_P002_trial3_walking_raw.csv"
+        if not raw.exists():
+            self.skipTest("Local raw companion not available")
+        self.window.model_path = self.model
+        self.window.input_csv.setText(str(raw))
         self.window._prepare_replay_if_ready()
-        self.assertIn("does not exist", self.window.prediction_details.text())
-        self.assertFalse(self.window.jobs)
-        self.window.input_csv.setText("data/emg_P002_trial3_walking_raw.csv")
-        with patch("emg_activitynet.ui.application.QMessageBox.critical") as dialog:
-            self.window._prepare_replay_if_ready()
-            self.pump_until(lambda: not self.window.jobs)
-            self.assertTrue(dialog.called)
-        self.assertEqual(
-            self.window.prediction_label.text(), "Could not read this input"
+        self.pump_until(lambda: not self.window.jobs)
+        self.assertIsNone(self.window.replay_frame)
+        self.assertIn(
+            "Raw EMG is not supported yet", self.window.prediction_details.text()
         )
-        self.assertIn("missing columns", self.window.prediction_details.text())
         self.assertTrue(self.window.predict_button.isEnabled())
-        self.assertFalse(self.window.export_prediction_button.isEnabled())
 
-    def test_worker_failure_is_visible_and_buttons_recover(self):
-        def fail(progress, token):
+    def test_worker_failure_restores_controls_and_shows_message(self):
+        self.window.input_csv.setText(str(self.csv))
+
+        def failing(progress, token):
             raise ValueError("Invalid recording")
 
-        with patch("emg_activitynet.ui.application.QMessageBox.critical") as dialog:
-            self.window._start_job("validation", fail, lambda _: None)
-            self.pump_until(lambda: not self.window.jobs)
-            self.assertIn("Invalid recording", self.window.training_status.text())
-            self.assertTrue(dialog.called)
-        self.assertTrue(self.window.train_button.isEnabled())
-
-    def test_cancelled_training_worker_and_safe_close(self):
-        def training(progress, token):
-            while True:
-                token.check()
-                time.sleep(0.01)
-
-        self.window._start_job("training", training, lambda _: None)
-        self.window._cancel_training()
+        self.window._start_job("prediction", failing, lambda _: None)
         self.pump_until(lambda: not self.window.jobs)
-        self.assertIn("Cancelled", self.window.training_status.text())
+        self.assertIn("Invalid recording", self.window.input_status.text())
+        self.assertEqual(self.window.result_card.property("state"), "failed")
+        self.assertTrue(self.window.predict_button.isEnabled())
+        self.assertFalse(self.window.cancel_button.isEnabled())
 
-    def test_replay_play_pause_reset(self):
-        from emg_activitynet.inference.replay import predict_recording
-        from emg_activitynet.models.artifacts import load_artifact
+    def test_failed_retry_clears_previous_results(self):
+        self.predict()
+        self.window.model_path = self.root / "missing_model.joblib"
+        self.window._prepare_replay_if_ready()
+        self.assertIsNone(self.window.replay_frame)
+        self.assertFalse(self.window.export_button.isEnabled())
+        self.assertIn("Saved model not found", self.window.prediction_details.text())
 
-        result = predict_recording(
-            "data/emg_P002_trial3_walking_filtered.csv",
-            load_artifact("artifacts/emg_activitynet_model.joblib"),
-        )
-        self.window.csv_path = Path("data/emg_P002_trial3_walking_filtered.csv")
-        self.window._replay_ready(
-            (
-                result,
-                list(
-                    result.frame.filter(regex="^probability_").columns.str.replace(
-                        "probability_", ""
-                    )
-                ),
-            )
-        )
+    def test_cancellation_and_close_wait_for_worker(self):
+        completed = []
+
+        def cancellable(progress, token):
+            while True:
+                time.sleep(0.01)
+                token.check()
+
+        self.window._start_job("prediction", cancellable, completed.append)
+        self.window.close()
+        self.assertTrue(self.window.close_when_idle)
+        self.pump_until(lambda: not self.window.jobs)
+        self.assertFalse(completed)
+        self.assertIn("cancelled", self.window.input_status.text())
+
+    def test_play_pause_and_full_recording_restore(self):
+        self.predict()
         self.window._toggle_replay()
         self.assertTrue(self.window.replay_timer.isActive())
-        self.window._toggle_replay()
-        self.assertFalse(self.window.replay_timer.isActive())
+        self.assertEqual(self.window.replay_index, 0)
         self.window._advance_replay()
         self.assertEqual(self.window.replay_index, 1)
-        self.assertEqual(self.window.replay_table.rowCount(), 1)
+        self.assertFalse(self.window.prediction_table.isRowHidden(0))
+        self.assertTrue(self.window.prediction_table.isRowHidden(1))
+        self.window._toggle_replay()
+        self.assertFalse(self.window.replay_timer.isActive())
         self.window._reset_replay()
-        self.assertEqual(self.window.replay_index, 0)
-        self.assertEqual(self.window.replay_table.rowCount(), 0)
+        self.assertEqual(self.window.replay_index, len(self.window.replay_frame))
+        self.assertFalse(self.window.prediction_table.isRowHidden(1))
+        self.assertEqual(self.window.play_button.text(), "Play recording")
+        self.window.analysis_tabs.setCurrentIndex(3)
+        self.assertFalse(self.window.chart_button.isEnabled())
+
+    def test_exports_match_current_recording(self):
+        self.predict()
+        with TemporaryDirectory() as temporary:
+            csv = Path(temporary) / "predictions.csv"
+            png = Path(temporary) / "signals.png"
+            with patch(
+                "emg_activitynet.ui.application.QFileDialog.getSaveFileName",
+                return_value=(str(csv), "CSV"),
+            ):
+                self.window._export_predictions()
+            self.assertEqual(
+                json.loads(csv.with_suffix(".json").read_text())["input_csv"],
+                str(self.csv),
+            )
+            self.assertEqual(
+                len(csv.read_text().splitlines()) - 1, len(self.window.replay_frame)
+            )
+            with patch(
+                "emg_activitynet.ui.application.QFileDialog.getSaveFileName",
+                return_value=(str(png), "PNG"),
+            ):
+                self.window._save_chart()
+            self.assertGreater(png.stat().st_size, 1000)
+
+
+if __name__ == "__main__":
+    unittest.main()
