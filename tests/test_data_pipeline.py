@@ -14,7 +14,7 @@ from emg_activitynet.data.recordings import load_recording, make_windows, parse_
 
 class DataPipelineTests(unittest.TestCase):
     def test_metadata_and_windows_have_expected_provenance(self):
-        path = Path("data/emg_P002_trial1_calf_raise_filtered.csv")
+        path = Path("data/P002/emg_P002_trial1_calf_raise_filtered.csv")
         self.assertEqual(parse_metadata(path)["exercise"], "calf_raise")
         recording = load_recording(path)
         windows = make_windows(recording, window_seconds=1.0, hop_seconds=0.5)

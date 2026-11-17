@@ -2,7 +2,7 @@
 
 A Python/PyQt6 submission project for activity recognition from four filtered EMG channels. The desktop GUI is now a prediction-only workspace: select a recording, predict its activity, and explore the signal and model outputs. It runs on CPU. Existing training and evaluation modules remain available from Python/CLI, but their GUI controls have been removed; future training and raw-data filtering are deferred.
 
-The supplied dataset contains 27 recordings from participant P002: nine activities × three trials. Raw and long-format companions bring the folder to 81 CSVs. Classes are discovered from metadata rather than hardcoded in the application.
+The v1 benchmark used 27 recordings from participant P002: nine activities × three trials. The local `data/` folder now has matching P002, P003, and P004 subfolders (81 wide filtered recordings in total), along with raw and long-format companions. Classes are discovered from metadata rather than hardcoded in the application.
 
 ## Project layout
 
@@ -88,7 +88,7 @@ Malformed timestamps, nonnumeric/infinite values, mostly incomplete signals, dup
 ## Train from the CLI
 
 ```powershell
-python -m emg_activitynet.train --data-dir data --output-dir artifacts_v1
+python -m emg_activitynet.train --data-dir data/P002 --output-dir artifacts_v1
 ```
 
 Submission defaults: 300 RF trees, 700/1,000 ExtraTrees search, up to 80 temporal epochs with patience 10, 15 baseline CNN epochs, batch size 32, three DL seeds, and two CPU threads. The measured development run took approximately 32 minutes; CPU speed affects runtime. Progress is printed during training. Completed outer folds are checkpointed and reused when settings and data match; `--no-resume` starts fresh. Training is CLI-only; it is not part of the current prediction GUI.
@@ -121,6 +121,28 @@ Explicit flags override JSON settings. `--models` can select candidates; the ens
 
 Evaluation outputs remain inspectable through the Python reporting modules and notebooks, not GUI pages. Existing format-version-1 Random Forest and CNN artifacts remain readable. Model files use joblib/pickle and should come from trusted sources.
 
+## Retrain the v1 hybrid on P002 and P003
+
+```powershell
+python -m emg_activitynet.train_v1_transfer --data-dir data --template-model artifacts_v1/emg_activitynet_model.joblib --output-dir artifacts_v1/p002_p003_transfer
+```
+
+This preserves the original v1 benchmark artifact. It fits the same 1,000-tree ExtraTrees and three-seed temporal network architecture on P002 and P003, using the saved v1 training settings. P004 trial 1 selects probability temperatures and the hybrid blend weight; trials 2 and 3 are evaluated separately. The output includes a compatible model, branch-level validation/test metrics, and window predictions. The `calf_raises` label in P003/P004 is mapped to `calf_raise`. Because P004 participates in calibration and all its trials are from one day, this is a patient-adapted same-day evaluation, not a test of untouched-patient generalization.
+
+The completed transfer run chose a 0.5 tree blend weight. On P004 trial 1, the hybrid scored **0.484 window macro-F1 and 6/9 correct recordings**. On trials 2–3, it scored **0.409 and 10/18**. Its ExtraTrees branch scored 0.385 and 10/18 on the test split; its temporal branch scored 0.355 and 8/18. The original P002-only v1 model scored 0.281 and 8/18 on the same recordings. The retained v2 logistic pilot scored 0.436 and 11/18. The transfer model is saved separately under `artifacts_v1/p002_p003_transfer/`.
+
+## V2 cross-person pilot (filtered data)
+
+```powershell
+python -m emg_activitynet.train_v2 --data-dir data --baseline-dir artifacts_v2 --output-dir artifacts_v2/accuracy_experiment
+```
+
+The initial v2 pilot trained on P002/P003, selected a model using P004 trial 1, and evaluated on P004 trials 2–3. Its selected logistic regression scored 0.502 validation macro-F1, 0.436 test macro-F1, and 11/18 correct test recordings. The retained pilot artifact and report are in `artifacts_v2/`.
+
+The accuracy experiment selects settings using P002↔P003 patient-held-out folds only. It compares 40 versus 156 existing features, three logistic regularization values, equal-window versus equal-recording weights, and the current ExtraTrees reference. It fits the selected recipe on both source patients and scores P004 as an exploratory target. Reports include per-recording confusion and errors, per-trial scores, `signal_audit.csv`, and `activity_signal_summary.csv`. It maps P003/P004's `calf_raises` label to `calf_raise`; raw and long-format files are excluded. A candidate replaces the retained v2 artifact only if source recording accuracy improves, P004 trials 2–3 reach at least 12/18 correct recordings, and P004 window macro-F1 does not fall below 0.436. Otherwise the candidate remains in `artifacts_v2/accuracy_experiment/`.
+
+The first accuracy experiment selected a 40-feature logistic model, but it got only 10/18 P004 recordings correct and 0.368 test macro-F1, so it was **not adopted**. The audit found no CSV label or channel-header mismatches; headers cannot verify physical electrode placement or mV calibration. All available trials for each person are from one day, and P004 has already been inspected during development. These scores cannot establish later-session or independent new-patient performance. The current GUI was not redesigned for v2.
+
 ## Predict a new recording
 
 Choose a trusted saved model and a new filtered CSV using **Browse recording**, paste its path, or drag and drop the CSV into the window. Select **Predict activity**. The result card shows the recording's predicted activity, model confidence, and acceptance status, with separate duration, model-rate, and window-count cards. Low-confidence results are explicitly marked rather than presented as accepted activities. Inference runs in the background with progress and cancellation; closing waits safely for the current batch. Changing the input, model, or sample rate clears the old result.
@@ -148,7 +170,7 @@ The recording result averages window probabilities and may hide changing activit
 ## Replay
 
 ```powershell
-python -m emg_activitynet.replay data/emg_P002_trial3_walking_filtered.csv --model artifacts_v1/emg_activitynet_model.joblib
+python -m emg_activitynet.replay data/P002/emg_P002_trial3_walking_filtered.csv --model artifacts_v1/emg_activitynet_model.joblib
 ```
 
 This writes rolling probabilities/predictions to `artifacts_v1/replay_predictions.csv` and recording aggregation to `artifacts_v1/replay_summary.json`.

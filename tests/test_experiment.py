@@ -179,7 +179,7 @@ class ExperimentIntegrationTests(unittest.TestCase):
         np.testing.assert_allclose(proba, predict_cnn_proba(loaded, x[6:], f[6:]))
 
     def test_recording_reports_packet_timing_repairs(self):
-        path = Path("data/emg_P002_trial1_calf_raise_filtered.csv")
+        path = Path("data/P002/emg_P002_trial1_calf_raise_filtered.csv")
         recording = load_recording(path)
         self.assertGreater(recording.timing_reversals, 0)
         self.assertGreater(recording.interior_rows_removed, 0)
@@ -203,6 +203,6 @@ class SubmissionAcceptanceTests(unittest.TestCase):
         artifact = load_artifact("artifacts_v1/emg_activitynet_model.joblib")
         self.assertEqual(artifact["run_id"], report["run_id"])
         replay = predict_recording(
-            "data/emg_P002_trial3_walking_filtered.csv", artifact
+            "data/P002/emg_P002_trial3_walking_filtered.csv", artifact
         )
         self.assertEqual(replay.summary["trial_prediction"], "walking")

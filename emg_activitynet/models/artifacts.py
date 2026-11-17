@@ -35,4 +35,14 @@ def load_artifact(path):
             raise ValueError(f"Invalid artifact {key}")
     if not 0 <= artifact["confidence_threshold"] <= 1:
         raise ValueError("Invalid confidence threshold")
+    if "feature_indices" in artifact:
+        indices = artifact["feature_indices"]
+        if (
+            not isinstance(indices, (list, tuple))
+            or not indices
+            or any(not isinstance(index, int) or index < 0 or index >= 156 for index in indices)
+            or len(set(indices)) != len(indices)
+            or artifact.get("feature_count") != len(indices)
+        ):
+            raise ValueError("Invalid feature selection")
     return artifact

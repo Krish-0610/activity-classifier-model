@@ -25,7 +25,7 @@ class GuiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         configure_application_font(cls.app)
         cls.root = PROJECT_ROOT
-        cls.csv = cls.root / "data/emg_P002_trial3_walking_filtered.csv"
+        cls.csv = cls.root / "data/P002/emg_P002_trial3_walking_filtered.csv"
         cls.model = cls.root / "artifacts/emg_activitynet_model.joblib"
 
     def setUp(self):
@@ -176,7 +176,7 @@ class GuiTests(unittest.TestCase):
         self.assertIn("existing filtered CSV", self.window.prediction_details.text())
         if not self.model.exists():
             self.skipTest("Local model not available")
-        raw = self.root / "data/emg_P002_trial3_walking_raw.csv"
+        raw = self.root / "data/P002/emg_P002_trial3_walking_raw.csv"
         if not raw.exists():
             self.skipTest("Local raw companion not available")
         self.window.model_path = self.model

@@ -25,8 +25,10 @@ def predict_probabilities(artifact: dict, windows: np.ndarray) -> np.ndarray:
     if artifact["model_type"] == "feature_random_forest":
         features = extract_features(windows, artifact["sample_rate_hz"])
         return artifact["model"].predict_proba(features)
-    if artifact["model_type"] == "enhanced_extra_trees":
+    if artifact["model_type"] in ("enhanced_extra_trees", "enhanced_logistic_regression"):
         features = extract_enhanced_features(windows, artifact["sample_rate_hz"])
+        if "feature_indices" in artifact:
+            features = features[:, artifact["feature_indices"]]
         return temperature_scale(
             artifact["model"].predict_proba(features),
             artifact.get("ml_temperature", 1.0),
