@@ -1,6 +1,6 @@
 # EMG-ActivityNet v1
 
-A Python/PyQt6 submission project for activity recognition from four filtered EMG channels. The desktop GUI is now a prediction-only workspace: select a recording, predict its activity, and explore the signal and model outputs. It runs on CPU. Existing training and evaluation modules remain available from Python/CLI, but their GUI controls have been removed; future training and raw-data filtering are deferred.
+A Python/Tkinter submission project for activity recognition from four filtered EMG channels. The desktop GUI is now a prediction-only workspace: select a recording, predict its activity, and explore the signal and model outputs. It runs on CPU. Existing training and evaluation modules remain available from Python/CLI, but their GUI controls have been removed; future training and raw-data filtering are deferred.
 
 The v1 benchmark used 27 recordings from participant P002: nine activities × three trials. The local `data/` folder now has matching P002, P003, and P004 subfolders (81 wide filtered recordings in total), along with raw and long-format companions. Classes are discovered from metadata rather than hardcoded in the application.
 
@@ -8,19 +8,22 @@ The v1 benchmark used 27 recordings from participant P002: nine activities × th
 
 ```text
 emg_activitynet/
-    data/          # CSV loading, validation, resampling, windows, and features
-    models/        # Classifiers, portable bundles, and artifact loading
-    training/      # Experiment configuration, nested evaluation, and CLI
-    inference/     # Recording prediction and CSV replay
-    evaluation/    # Report export and charts
-    ui/            # PyQt6 application and SVG assets
-    paths.py       # Shared repository root for GUI defaults and resume paths
-    gui.py         # Desktop launch command
-    train.py       # Training launch command
-    replay.py      # Replay launch command
-docs/              # Submission guide and original implementation plan
+    common.py          # CancelToken and crash-safe atomic file writes
+    paths.py           # Repository root shared by GUI defaults and resume paths
+    cross_patient.py   # Participant constants, coverage check, windows, and splits shared by the v2 scripts
+    data/              # CSV loading, validation, resampling, windows, and features
+    models/            # Classifiers, CNNBundle, calibration, and artifact validation
+    training/          # ExperimentConfig, the five-stage nested experiment, and its CLI
+    inference/         # Recording prediction and CSV replay
+    evaluation/        # Metrics shared by every experiment; report export and charts
+    ui/                # Tkinter application, user accounts, and chart drawing
+    gui.py             # python -m emg_activitynet.gui
+    train.py           # python -m emg_activitynet.train
+    replay.py          # python -m emg_activitynet.replay
+    train_v2.py        # Cross-participant logistic experiment
+    train_v1_transfer.py  # Cross-participant refit of the v1 hybrid
 notebooks/         # Signal exploration and saved-results analysis
-tests/             # Data, model, experiment, inference, and GUI checks
+tests/             # Data, model, experiment, inference, account, and GUI checks
 data/              # Local dataset (ignored by Git)
 artifacts_v1/      # Generated models, metrics, and reports (ignored by Git)
 ```
@@ -58,9 +61,11 @@ To reproduce the saved benchmark environment exactly, install CPU PyTorch and us
 .\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
 ```
 
-If dependencies are already installed, launch with `python -m emg_activitynet.gui` or double-click `launch_gui.py`.
+If dependencies are already installed, launch with `python -m emg_activitynet.gui` or run `launch_gui.py`. The launch module uses package imports, so run it with `python -m`, or use the root `launch_gui.py` when running from an editor. The GUI is built with Tkinter, which ships with Python; chart drawing lives in `emg_activitynet/ui/plotting.py`.
 
-The GUI defaults to the repository's `data` and `artifacts_v1` directories even when launched from another working directory. Its light theme uses explicit foreground/background colors, independent of Windows dark mode, with bundled fonts, indigo/teal accents, and spaced cards. It does not scan or display the dataset on startup. Choose only the recording you want to predict. On wide windows, signal plots and class probabilities sit side by side; compact windows stack them and scroll.
+The window asks you to sign in first. Accounts live in a local SQLite file, `users.sqlite3` in the repository root (ignored by Git), with salted scrypt password hashes; use **Create account** on the sign-in dialog the first time. Each completed prediction is recorded for the signed-in user and listed under the **My history** tab; double-click a row to reload that recording and model. The store is `emg_activitynet/ui/accounts.py`.
+
+The GUI defaults to the repository's `data` and `artifacts_v1` directories even when launched from another working directory. It does not scan or display the dataset on startup. Choose only the recording you want to predict. Signal plots and class probabilities sit side by side.
 
 ## Model pipeline
 
@@ -145,7 +150,7 @@ The first accuracy experiment selected a 40-feature logistic model, but it got o
 
 ## Predict a new recording
 
-Choose a trusted saved model and a new filtered CSV using **Browse recording**, paste its path, or drag and drop the CSV into the window. Select **Predict activity**. The result card shows the recording's predicted activity, model confidence, and acceptance status, with separate duration, model-rate, and window-count cards. Low-confidence results are explicitly marked rather than presented as accepted activities. Inference runs in the background with progress and cancellation; closing waits safely for the current batch. Changing the input, model, or sample rate clears the old result.
+Choose a trusted saved model and a new filtered CSV using **Browse recording** or paste its path. Select **Predict activity**. The result card shows the recording's predicted activity, model confidence, and acceptance status, with separate duration, model-rate, and window-count cards. Low-confidence results are explicitly marked rather than presented as accepted activities. Inference runs in the background with progress and cancellation; closing waits safely for the current batch. Changing the input, model, or sample rate clears the old result.
 
 CSV inputs must contain four already-filtered EMG channels in mV:
 
@@ -185,7 +190,7 @@ After prediction in the GUI, playback is optional: use **Play recording**, pause
 python -m unittest discover -s tests -v
 ```
 
-The suite exercises feature schemas, sampling, dataset errors, recording leakage boundaries, calibration/inference contracts, normalization, artifacts, resume/cancellation, and Qt workers/replay. Qt tests run offscreen.
+The suite exercises feature schemas, sampling, dataset errors, recording leakage boundaries, calibration/inference contracts, normalization, artifacts, resume/cancellation, the Tkinter worker thread and replay, chart units, and user accounts. GUI tests create a hidden Tk window and are skipped when no display is available.
 
 After a submission run, validate its saved acceptance gate and replay:
 

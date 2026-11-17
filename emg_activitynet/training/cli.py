@@ -1,4 +1,4 @@
-"""CLI and backward-compatible training entry points for v1 experiments."""
+"""Command-line entry point for the v1 nested-trial experiment."""
 
 from __future__ import annotations
 
@@ -7,33 +7,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from ..data.recordings import (
-    combine_windows,
-    load_dataset,
-    make_windows,
-    resample_recording,
-)
-from .experiment import (
-    MODEL_NAMES,
-    ExperimentConfig,
-    rejection_threshold,
-    run_experiment,
-)
-
-
-def prepare_windows(data_dir, window_seconds=1.0, hop_seconds=0.5):
-    recordings = load_dataset(data_dir)
-    normalized = [resample_recording(r, 1000.0) for r in recordings]
-    return (
-        recordings,
-        combine_windows(
-            [make_windows(r, window_seconds, hop_seconds) for r in normalized]
-        ),
-        1000.0,
-    )
-
-
-calibrate_threshold = rejection_threshold
+from .experiment import MODEL_NAMES, ExperimentConfig, run_experiment
 
 
 def config_from_arguments(args):

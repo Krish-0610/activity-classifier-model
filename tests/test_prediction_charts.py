@@ -1,28 +1,30 @@
 """Verify chart units and that display reduction does not modify model input."""
 
-import importlib.util
-import os
+import tkinter as tk
 import unittest
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-
-@unittest.skipUnless(importlib.util.find_spec("PyQt6"), "Install PyQt6 for chart tests")
 class PredictionChartTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from PyQt6.QtWidgets import QApplication
+        try:
+            cls.root = tk.Tk()
+        except tk.TclError as error:
+            raise unittest.SkipTest(f"No display for Tk: {error}") from error
+        cls.root.withdraw()
 
-        cls.app = QApplication.instance() or QApplication([])
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
 
     def setUp(self):
-        from emg_activitynet.ui.charts import PlotCanvas
+        from emg_activitynet.ui.application import TkPlotCanvas
 
-        self.canvas = PlotCanvas()
+        self.canvas = TkPlotCanvas(self.root)
         times = np.arange(4000) / 1000
         samples = np.column_stack(
             [np.sin(2 * np.pi * f * times) for f in (20, 40, 60, 80)]
@@ -32,10 +34,10 @@ class PredictionChartTests(unittest.TestCase):
         )
 
     def tearDown(self):
-        self.canvas.close()
+        self.canvas.get_tk_widget().destroy()
 
     def test_display_reduction_preserves_extrema_and_original_samples(self):
-        from emg_activitynet.ui.charts import display_trace
+        from emg_activitynet.ui.plotting import display_trace
 
         times = np.arange(10000)
         values = np.zeros(10000)

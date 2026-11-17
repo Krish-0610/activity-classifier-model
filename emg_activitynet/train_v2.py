@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-from collections import Counter
-from dataclasses import replace
 from itertools import product
 from pathlib import Path
 
@@ -15,104 +13,30 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import confusion_matrix
 
-from .data.features import ENHANCED_FEATURE_NAMES, extract_enhanced_features
-from .data.recordings import (
-    MUSCLE_COLUMNS,
-    discover_filtered_files,
-    load_recording,
-    make_windows,
-    parse_metadata,
-    resample_recording,
+from .common import atomic_joblib, atomic_json
+from .cross_patient import (
+    ACTIVITY_ALIASES,
+    EVALUATION_PARTICIPANT,
+    TEST_TRIALS,
+    TRAIN_PARTICIPANTS,
+    collect_recordings,
+    prepare_participant_windows,
+    split_indices,
 )
+from .data.features import ENHANCED_FEATURE_NAMES
+from .data.recordings import MUSCLE_COLUMNS, parse_metadata
+from .evaluation.metrics import metrics, recording_report, rejection_threshold
 from .models.classifiers import make_extra_trees
 from .paths import PROJECT_ROOT
-from .training.experiment import atomic_joblib, atomic_json, metrics, recording_metrics, rejection_threshold
+
+__all__ = ["collect_recordings", "split_indices", "run", "main"]
 
 
-TRAIN_PARTICIPANTS = ("P002", "P003")
-EVALUATION_PARTICIPANT = "P004"
-VALIDATION_TRIALS = (1,)
-TEST_TRIALS = (2, 3)
 TREE_REFERENCE = {"n_estimators": 700, "max_features": 0.5, "min_samples_leaf": 2}
 FEATURE_COUNTS = (40, 156)
 REGULARIZATION_VALUES = (0.01, 0.1, 1.0)
 WEIGHT_MODES = ("window", "recording")
-ACTIVITY_ALIASES = {"calf_raises": "calf_raise"}
-
-
-def collect_recordings(data_dir: Path):
-    """Check participant provenance and complete class/trial coverage."""
-    records = []
-    for participant in (*TRAIN_PARTICIPANTS, EVALUATION_PARTICIPANT):
-        folder = data_dir / participant
-        paths = discover_filtered_files(folder)
-        if not paths:
-            raise FileNotFoundError(f"No wide filtered CSVs found in {folder}")
-        for path in paths:
-            metadata = parse_metadata(path)
-            if metadata.get("participant") != participant:
-                raise ValueError(f"Participant metadata does not match folder: {path}")
-            record = load_recording(path)
-            records.append(
-                (participant, replace(record, exercise=ACTIVITY_ALIASES.get(record.exercise, record.exercise)))
-            )
-    classes = sorted({record.exercise for _, record in records})
-    if len(classes) < 2:
-        raise ValueError("At least two activities are required")
-    counts = Counter((person, record.exercise, record.trial_no) for person, record in records)
-    expected = {
-        (person, activity, trial)
-        for person in (*TRAIN_PARTICIPANTS, EVALUATION_PARTICIPANT)
-        for activity in classes
-        for trial in (1, 2, 3)
-    }
-    if set(counts) != expected or any(count != 1 for count in counts.values()):
-        missing = sorted(expected - set(counts))
-        duplicates = sorted(key for key, count in counts.items() if count != 1)
-        extra = sorted(set(counts) - expected)
-        raise ValueError(f"Incomplete dataset; missing={missing}, duplicates={duplicates}, extra={extra}")
-    return records, classes
-
-
-def prepare_windows(data_dir: Path):
-    records, classes = collect_recordings(data_dir)
-    features, labels, participants, trials, recording_ids = [], [], [], [], []
-    for person, record in records:
-        windows = make_windows(resample_recording(record, 1000.0))
-        feature_parts = [
-            extract_enhanced_features(windows.samples[i : i + 128], 1000.0)
-            for i in range(0, len(windows.samples), 128)
-        ]
-        features.append(np.vstack(feature_parts))
-        labels.extend([classes.index(record.exercise)] * len(windows.samples))
-        participants.extend([person] * len(windows.samples))
-        trials.extend([record.trial_no] * len(windows.samples))
-        recording_ids.extend([str(record.path.resolve())] * len(windows.samples))
-    return (
-        np.vstack(features),
-        np.asarray(labels),
-        np.asarray(participants),
-        np.asarray(trials),
-        np.asarray(recording_ids),
-        classes,
-        records,
-    )
-
-
-def split_indices(participants, trials, recording_ids):
-    train = np.flatnonzero(np.isin(participants, TRAIN_PARTICIPANTS))
-    validation = np.flatnonzero(
-        (participants == EVALUATION_PARTICIPANT) & np.isin(trials, VALIDATION_TRIALS)
-    )
-    test = np.flatnonzero(
-        (participants == EVALUATION_PARTICIPANT) & np.isin(trials, TEST_TRIALS)
-    )
-    for left, right in ((train, validation), (train, test), (validation, test)):
-        if not len(left) or not len(right) or set(recording_ids[left]) & set(recording_ids[right]):
-            raise ValueError("Empty or overlapping recording split")
-    return train, validation, test
 
 
 def equal_recording_weights(recording_ids):
@@ -152,20 +76,6 @@ def fit_candidate(x, y, ids, indices, candidate):
 
 def predict_candidate(model, x, indices, candidate):
     return model.predict_proba(x[indices, : candidate["feature_count"]])
-
-
-def recording_report(y, probabilities, ids, classes):
-    result = recording_metrics(y, probabilities, ids, classes)
-    rows = result["recordings"]
-    result["confusion_matrix"] = confusion_matrix(
-        [classes.index(row["actual"]) for row in rows],
-        [classes.index(row["predicted"]) for row in rows],
-        labels=np.arange(len(classes)),
-    ).tolist()
-    result["errors"] = [row for row in rows if not row["correct"]]
-    result["correct_count"] = int(sum(row["correct"] for row in rows))
-    result["count"] = len(rows)
-    return result
 
 
 def signal_audit(records):
@@ -284,7 +194,10 @@ def run(data_dir: Path, output_dir: Path, baseline_dir: Path | None = None):
     if not baseline_path.exists():
         raise FileNotFoundError(f"Existing v2 baseline metrics not found: {baseline_path}")
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-    x, y, participants, trials, ids, classes, records = prepare_windows(data_dir)
+    d = prepare_participant_windows(data_dir)
+    x, y, participants, trials, ids, classes, records = (
+        d.features, d.labels, d.participants, d.trials, d.recording_ids, d.classes, d.records
+    )
     train, validation, test = split_indices(participants, trials, ids)
     folds = source_fold_indices(participants, ids)
     audit, activity_summary = signal_audit(records)

@@ -1,26 +1,39 @@
-"""Nested trial validation, progress/cancellation, and reproducible v1 runs."""
+"""Nested leave-one-trial-out experiment: configure, train folds, select, deploy.
+
+run_experiment() is the entry point. It reads top to bottom as five stages:
+prepare_data -> one _train_fold per held-out trial -> _summarize_models ->
+_fit_deployment -> _build_report. Completed folds are checkpointed so an
+interrupted run resumes.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import importlib.metadata
 import json
-import threading
 import time
-import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass
-from itertools import pairwise, product
+from itertools import product
 from pathlib import Path
 
 import numpy as np
 
+from ..common import CancelToken, ExperimentCancelled, atomic_joblib, atomic_json
 from ..data.features import ENHANCED_FEATURE_NAMES, extract_enhanced_features
 from ..data.recordings import (
+    Recording,
+    WindowSet,
     combine_windows,
     load_dataset,
     make_windows,
     resample_recording,
+)
+from ..evaluation.metrics import (
+    causal_smooth,
+    metrics,
+    recording_metrics,
+    rejection_threshold,
 )
 from ..models.classifiers import (
     fit_cnn,
@@ -33,6 +46,18 @@ from ..models.classifiers import (
 )
 from ..paths import PROJECT_ROOT
 
+__all__ = [
+    "CancelToken",
+    "ExperimentCancelled",
+    "ExperimentConfig",
+    "ExperimentResult",
+    "MODEL_NAMES",
+    "PreparedData",
+    "checkpoint_keys",
+    "prepare_data",
+    "run_experiment",
+]
+
 MODEL_NAMES = (
     "feature_random_forest",
     "cnn",
@@ -40,6 +65,7 @@ MODEL_NAMES = (
     "temporal_feature_net",
     "hybrid_ensemble",
 )
+BASELINES = ("feature_random_forest", "cnn")
 
 
 @dataclass(frozen=True)
@@ -97,54 +123,25 @@ class ExperimentConfig:
         return cls(**values)
 
 
-class ExperimentCancelled(Exception):
-    pass
-
-
-class CancelToken:
-    def __init__(self):
-        self.event = threading.Event()
-
-    def cancel(self):
-        self.event.set()
-
-    def check(self):
-        if self.event.is_set():
-            raise ExperimentCancelled(
-                "Training cancelled; completed folds are available for resume"
-            )
-
-
 @dataclass
 class ExperimentResult:
     report: dict
     artifact_path: Path
 
 
-def atomic_json(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        temporary.write_text(
-            json.dumps(value, indent=2, allow_nan=False), encoding="utf-8"
-        )
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+@dataclass(frozen=True)
+class PreparedData:
+    """Validated recordings, their windows, and integer labels."""
+
+    recordings: list[Recording]
+    windows: WindowSet
+    labels: np.ndarray
+    classes: list[str]
+    trials: list[int]
+    fingerprint: str
 
 
-def atomic_joblib(path, value):
-    import joblib
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        joblib.dump(value, temporary)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+# ---- identity and resume ------------------------------------------------------
 
 
 def fingerprint(recordings):
@@ -183,7 +180,10 @@ def checkpoint_keys(config, dataset_hash):
     return keys
 
 
-def prepare_data(config):
+# ---- stage 1: data --------------------------------------------------------------
+
+
+def prepare_data(config) -> PreparedData:
     recordings = load_dataset(config.data_dir)
     seen, hashes = set(), set()
     classes = sorted({r.exercise for r in recordings})
@@ -210,108 +210,34 @@ def prepare_data(config):
     )
     mapping = {name: index for index, name in enumerate(classes)}
     labels = np.array([mapping[name] for name in windows.labels], dtype=np.int64)
-    return recordings, windows, labels, classes, trials
+    return PreparedData(recordings, windows, labels, classes, trials, fingerprint(recordings))
 
 
-def calibration_metrics(y, probabilities):
-    confidence = probabilities.max(1)
-    correct = probabilities.argmax(1) == y
-    ece, bins = 0.0, []
-    for low in np.arange(0, 1, 0.1):
-        high = low + 0.1
-        mask = (confidence >= low) & (
-            (confidence < high) if high < 0.999 else (confidence <= 1)
+def _extract_features(samples, sample_rate_hz, token):
+    """156 features in cancellable batches of 128 windows."""
+    parts = []
+    for start in range(0, len(samples), 128):
+        token.check()
+        parts.append(extract_enhanced_features(samples[start : start + 128], sample_rate_hz))
+    return np.vstack(parts)
+
+
+def _tree_grid(config):
+    """ExtraTrees search space; the quick profile tries a single configuration."""
+    quick = config.profile == "quick"
+    tree_counts = [config.extra_trees] if quick else sorted({config.extra_trees, max(config.extra_trees, 1000)})
+    return [
+        {"n_estimators": count, "max_features": fraction, "min_samples_leaf": leaf}
+        for fraction, leaf, count in product(
+            [0.8] if quick else [0.8, 0.5, 1.0],
+            [1] if quick else [1, 2],
+            tree_counts,
         )
-        if mask.any():
-            accuracy, mean = float(correct[mask].mean()), float(confidence[mask].mean())
-            ece += float(mask.mean()) * abs(accuracy - mean)
-            bins.append(
-                {"confidence": mean, "accuracy": accuracy, "count": int(mask.sum())}
-            )
-    return {
-        "ece": float(ece),
-        "bins": bins,
-        "negative_log_likelihood": float(
-            -np.log(np.clip(probabilities[np.arange(len(y)), y], 1e-12, 1)).mean()
-        ),
-    }
-
-
-def metrics(y, probabilities, classes):
-    from sklearn.metrics import (
-        accuracy_score,
-        classification_report,
-        confusion_matrix,
-        f1_score,
-        recall_score,
-    )
-
-    prediction = probabilities.argmax(1)
-    indices = np.arange(len(classes))
-    return {
-        "accuracy": float(accuracy_score(y, prediction)),
-        "macro_f1": float(
-            f1_score(y, prediction, labels=indices, average="macro", zero_division=0)
-        ),
-        "balanced_accuracy": float(
-            recall_score(
-                y, prediction, labels=indices, average="macro", zero_division=0
-            )
-        ),
-        "confusion_matrix": confusion_matrix(y, prediction, labels=indices).tolist(),
-        "classification_report": classification_report(
-            y,
-            prediction,
-            labels=indices,
-            target_names=classes,
-            output_dict=True,
-            zero_division=0,
-        ),
-        "calibration": calibration_metrics(y, probabilities),
-    }
-
-
-def causal_smooth(probabilities, recording_ids, alpha=0.5):
-    result = np.empty_like(probabilities)
-    for name in dict.fromkeys(recording_ids.tolist()):
-        indices = np.flatnonzero(recording_ids == name)
-        result[indices[0]] = probabilities[indices[0]]
-        for previous, current in pairwise(indices):
-            result[current] = (
-                alpha * probabilities[current] + (1 - alpha) * result[previous]
-            )
-    return result
-
-
-def recording_metrics(y, p, ids, classes):
-    rows = []
-    for recording_id in dict.fromkeys(ids.tolist()):
-        mask = ids == recording_id
-        average = p[mask].mean(0)
-        actual = int(y[mask][0])
-        predicted = int(average.argmax())
-        rows.append(
-            {
-                "recording": recording_id,
-                "actual": classes[actual],
-                "predicted": classes[predicted],
-                "confidence": float(average[predicted]),
-                "correct": actual == predicted,
-            }
-        )
-    return {
-        "accuracy": float(np.mean([row["correct"] for row in rows])),
-        "recordings": rows,
-    }
-
-
-def rejection_threshold(probabilities, labels):
-    confidence = probabilities.max(1)
-    correct = confidence[probabilities.argmax(1) == labels]
-    return float(np.quantile(correct if len(correct) else confidence, 0.05))
+    ]
 
 
 def _fit_tree_cancellable(x, y, parameters, seed, token):
+    """Grow ExtraTrees 50 at a time so a cancel request is honoured mid-fit."""
     model = make_extra_trees(
         seed,
         1,
@@ -334,255 +260,179 @@ def _fit_tree_cancellable(x, y, parameters, seed, token):
     return model
 
 
-def run_experiment(
-    config: ExperimentConfig, progress_callback=None, cancel_token=None
-) -> ExperimentResult:
-    config.validate()
-    token = cancel_token or CancelToken()
-    start = time.monotonic()
+# ---- stage 2: one outer fold --------------------------------------------------
 
-    def emit(message, **details):
-        token.check()
-        if progress_callback:
-            progress_callback(
-                {"message": message, "elapsed_s": time.monotonic() - start, **details}
-            )
 
-    torch, _ = require_torch()
-    torch.set_num_threads(config.cpu_threads)
-    seeds = config.seeds if config.profile == "submission" else config.seeds[:1]
-    emit("Validating recordings and preparing windows", percent=0)
-    recordings, windows, y, classes, trials = prepare_data(config)
-    dataset_hash = fingerprint(recordings)
-    output = Path(config.output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    settings = asdict(config)
-    compatible_keys = checkpoint_keys(config, dataset_hash)
-    run_key = compatible_keys[0]
-    checkpoint_path = output / "checkpoint.json"
-    checkpoint = {"key": run_key, "folds": []}
-    if config.resume and checkpoint_path.exists():
-        previous = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-        if previous.get("key") in compatible_keys:
-            checkpoint = previous
-            run_key = previous["key"]
-            emit(f"Resuming {len(checkpoint['folds'])} completed outer folds")
-    emit("Extracting 156 time, frequency, and cross-channel features", percent=2)
-    feature_parts = []
-    for start_index in range(0, len(y), 128):
-        token.check()
-        feature_parts.append(
-            extract_enhanced_features(
-                windows.samples[start_index : start_index + 128],
-                config.target_sample_rate_hz,
-            )
-        )
-    features = np.vstack(feature_parts)
+def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
+    """Train every selected model with trial `held_out` reserved for scoring.
+
+    Inner trials tune ExtraTrees, pick temporal epochs, fit temperatures, and
+    choose the blend weight. Outer labels are never used for any of those.
+    """
+    windows, y, classes, trials = data.windows, data.labels, data.classes, data.trials
     base_features = features[:, :40]
-    emit(f"Dataset ready: {len(recordings)} recordings, {len(y)} windows", percent=5)
-    tree_counts = (
-        [config.extra_trees]
-        if config.profile == "quick"
-        else sorted({config.extra_trees, max(config.extra_trees, 1000)})
-    )
-    grid = [
-        {"n_estimators": count, "max_features": fraction, "min_samples_leaf": leaf}
-        for fraction, leaf, count in product(
-            ([0.8] if config.profile == "quick" else [0.8, 0.5, 1.0]),
-            ([1] if config.profile == "quick" else [1, 2]),
-            tree_counts,
+    outer_train = np.flatnonzero(windows.trials != held_out)
+    outer_test = np.flatnonzero(windows.trials == held_out)
+    assert not set(windows.recording_ids[outer_train]) & set(windows.recording_ids[outer_test])
+    inner_splits = []
+    for validation_trial in [t for t in trials if t != held_out]:
+        itrain = outer_train[windows.trials[outer_train] != validation_trial]
+        ival = outer_train[windows.trials[outer_train] == validation_trial]
+        assert not set(windows.recording_ids[itrain]) & set(windows.recording_ids[ival])
+        inner_splits.append((itrain, ival, validation_trial))
+    fold = {
+        "held_out_trial": held_out,
+        "test_indices": outer_test.tolist(),
+        "probabilities": {},
+        "train_recordings": sorted(set(windows.recording_ids[outer_train])),
+        "test_recordings": sorted(set(windows.recording_ids[outer_test])),
+        "inner_splits": [
+            {
+                "validation_trial": v,
+                "train_recordings": sorted(set(windows.recording_ids[tr])),
+                "validation_recordings": sorted(set(windows.recording_ids[va])),
+            }
+            for tr, va, v in inner_splits
+        ],
+        "histories": {},
+        "configuration": {},
+    }
+
+    # Fixed baselines: no tuning, trained once on the outer training trials.
+    if "feature_random_forest" in config.models:
+        baseline = make_random_forest(config.seeds[0] + held_out, config.rf_trees)
+        baseline.fit(base_features[outer_train], y[outer_train])
+        fold["probabilities"]["feature_random_forest"] = baseline.predict_proba(
+            base_features[outer_test]
+        ).tolist()
+    if "cnn" in config.models:
+        bundle = fit_cnn(
+            windows.samples[outer_train],
+            y[outer_train],
+            len(classes),
+            epochs=config.baseline_epochs,
+            batch_size=64,
+            seed=config.seeds[0] + held_out,
+            check_cancel=token.check,
+            progress=lambda e, h=held_out: emit(
+                f"Trial {h} / baseline CNN / epoch {e['epoch']}", **e
+            ),
         )
-    ]
-    for outer_index, held_out in enumerate(trials):
-        if any(fold["held_out_trial"] == held_out for fold in checkpoint["folds"]):
-            continue
-        outer_train = np.flatnonzero(windows.trials != held_out)
-        outer_test = np.flatnonzero(windows.trials == held_out)
-        assert not set(windows.recording_ids[outer_train]) & set(
-            windows.recording_ids[outer_test]
+        fold["probabilities"]["cnn"] = predict_cnn_proba(
+            bundle, windows.samples[outer_test]
+        ).tolist()
+        fold["histories"]["cnn"] = bundle.history
+
+    # Enhanced ML: grid-search ExtraTrees on inner splits, refit on outer train.
+    inner_ml = []
+    if "enhanced_extra_trees" in config.models:
+        scores, candidates = [], []
+        for parameters in grid:
+            emit(f"Trial {held_out}: inner ExtraTrees search {len(scores) + 1}/{len(grid)}")
+            parts, fold_scores = [], []
+            for itr, iv, _ in inner_splits:
+                model = _fit_tree_cancellable(features[itr], y[itr], parameters, config.seeds[0], token)
+                p = model.predict_proba(features[iv])
+                parts.append(p)
+                fold_scores.append(metrics(y[iv], p, classes)["macro_f1"])
+            scores.append(float(np.mean(fold_scores)))
+            candidates.append(parts)
+        best = int(np.argmax(scores))
+        parameters = grid[best]
+        inner_ml = candidates[best]
+        fold["configuration"]["extra_trees"] = parameters
+        fold["configuration"]["tree_search"] = [
+            {**p, "inner_macro_f1": score} for p, score in zip(grid, scores)
+        ]
+        tree = _fit_tree_cancellable(
+            features[outer_train], y[outer_train], parameters, config.seeds[0] + held_out, token
         )
-        inner_splits = []
-        for validation_trial in [t for t in trials if t != held_out]:
-            itrain = outer_train[windows.trials[outer_train] != validation_trial]
-            ival = outer_train[windows.trials[outer_train] == validation_trial]
-            assert not set(windows.recording_ids[itrain]) & set(
-                windows.recording_ids[ival]
-            )
-            inner_splits.append((itrain, ival, validation_trial))
-        fold = {
-            "held_out_trial": held_out,
-            "test_indices": outer_test.tolist(),
-            "probabilities": {},
-            "train_recordings": sorted(set(windows.recording_ids[outer_train])),
-            "test_recordings": sorted(set(windows.recording_ids[outer_test])),
-            "inner_splits": [
-                {
-                    "validation_trial": v,
-                    "train_recordings": sorted(set(windows.recording_ids[tr])),
-                    "validation_recordings": sorted(set(windows.recording_ids[va])),
-                }
-                for tr, va, v in inner_splits
-            ],
-            "histories": {},
-            "configuration": {},
-        }
-        emit(
-            f"Outer trial {held_out}: training fixed baselines",
-            percent=5 + 85 * outer_index / len(trials),
-            outer_trial=held_out,
-        )
-        if "feature_random_forest" in config.models:
-            baseline = make_random_forest(config.seeds[0] + held_out, config.rf_trees)
-            baseline.fit(base_features[outer_train], y[outer_train])
-            fold["probabilities"]["feature_random_forest"] = baseline.predict_proba(
-                base_features[outer_test]
-            ).tolist()
-        if "cnn" in config.models:
+        outer_ml = tree.predict_proba(features[outer_test])
+
+    # Temporal DL: early-stop on inner splits, median epochs for the outer refit.
+    inner_dl, best_epochs = [], []
+    if "temporal_feature_net" in config.models:
+        for itr, iv, validation_trial in inner_splits:
+            probabilities = []
+            for seed in seeds:
+                bundle = fit_cnn(
+                    windows.samples[itr],
+                    y[itr],
+                    len(classes),
+                    epochs=config.epochs,
+                    batch_size=config.batch_size,
+                    seed=seed,
+                    features=features[itr],
+                    validation=(windows.samples[iv], features[iv], y[iv]),
+                    patience=config.patience,
+                    check_cancel=token.check,
+                    progress=lambda e, v=validation_trial, s=seed, h=held_out: emit(
+                        f"Trial {h} / inner {v} / temporal seed {s} / epoch {e['epoch']}",
+                        **e,
+                    ),
+                )
+                best_epochs.append(bundle.best_epoch)
+                fold["histories"][f"inner_{validation_trial}_seed_{seed}"] = bundle.history
+                probabilities.append(predict_cnn_proba(bundle, windows.samples[iv], features[iv]))
+            inner_dl.append(np.mean(probabilities, axis=0))
+        selected_epochs = max(1, int(np.median(best_epochs)))
+        fold["configuration"]["temporal_epochs"] = selected_epochs
+        outer_dl_parts = []
+        for seed in seeds:
             bundle = fit_cnn(
                 windows.samples[outer_train],
                 y[outer_train],
                 len(classes),
-                epochs=config.baseline_epochs,
-                batch_size=64,
-                seed=config.seeds[0] + held_out,
+                epochs=selected_epochs,
+                batch_size=config.batch_size,
+                seed=seed,
+                features=features[outer_train],
                 check_cancel=token.check,
-                progress=lambda e, h=held_out: emit(
-                    f"Trial {h} / baseline CNN / epoch {e['epoch']}", **e
+                progress=lambda e, s=seed, h=held_out: emit(
+                    f"Trial {h} / outer temporal seed {s} / epoch {e['epoch']}", **e
                 ),
             )
-            fold["probabilities"]["cnn"] = predict_cnn_proba(
-                bundle, windows.samples[outer_test]
-            ).tolist()
-            fold["histories"]["cnn"] = bundle.history
-        inner_ml = []
-        if "enhanced_extra_trees" in config.models:
-            scores, candidates = [], []
-            for parameters in grid:
-                emit(
-                    f"Trial {held_out}: inner ExtraTrees search {len(scores) + 1}/{len(grid)}"
-                )
-                parts, fold_scores = [], []
-                for itr, iv, _ in inner_splits:
-                    model = _fit_tree_cancellable(
-                        features[itr], y[itr], parameters, config.seeds[0], token
-                    )
-                    p = model.predict_proba(features[iv])
-                    parts.append(p)
-                    fold_scores.append(metrics(y[iv], p, classes)["macro_f1"])
-                scores.append(float(np.mean(fold_scores)))
-                candidates.append(parts)
-            best = int(np.argmax(scores))
-            parameters = grid[best]
-            inner_ml = candidates[best]
-            fold["configuration"]["extra_trees"] = parameters
-            fold["configuration"]["tree_search"] = [
-                {**p, "inner_macro_f1": score} for p, score in zip(grid, scores)
-            ]
-            tree = _fit_tree_cancellable(
-                features[outer_train],
-                y[outer_train],
-                parameters,
-                config.seeds[0] + held_out,
-                token,
+            fold["histories"][f"outer_seed_{seed}"] = bundle.history
+            outer_dl_parts.append(
+                predict_cnn_proba(bundle, windows.samples[outer_test], features[outer_test])
             )
-            outer_ml = tree.predict_proba(features[outer_test])
-        inner_dl, best_epochs = [], []
-        if "temporal_feature_net" in config.models:
-            for itr, iv, validation_trial in inner_splits:
-                probabilities = []
-                for seed in seeds:
-                    bundle = fit_cnn(
-                        windows.samples[itr],
-                        y[itr],
-                        len(classes),
-                        epochs=config.epochs,
-                        batch_size=config.batch_size,
-                        seed=seed,
-                        features=features[itr],
-                        validation=(windows.samples[iv], features[iv], y[iv]),
-                        patience=config.patience,
-                        check_cancel=token.check,
-                        progress=lambda e, v=validation_trial, s=seed, h=held_out: emit(
-                            f"Trial {h} / inner {v} / temporal seed {s} / epoch {e['epoch']}",
-                            **e,
-                        ),
-                    )
-                    best_epochs.append(bundle.best_epoch)
-                    fold["histories"][f"inner_{validation_trial}_seed_{seed}"] = (
-                        bundle.history
-                    )
-                    probabilities.append(
-                        predict_cnn_proba(bundle, windows.samples[iv], features[iv])
-                    )
-                inner_dl.append(np.mean(probabilities, axis=0))
-            selected_epochs = max(1, int(np.median(best_epochs)))
-            fold["configuration"]["temporal_epochs"] = selected_epochs
-            outer_dl_parts = []
-            for seed in seeds:
-                bundle = fit_cnn(
-                    windows.samples[outer_train],
-                    y[outer_train],
-                    len(classes),
-                    epochs=selected_epochs,
-                    batch_size=config.batch_size,
-                    seed=seed,
-                    features=features[outer_train],
-                    check_cancel=token.check,
-                    progress=lambda e, s=seed, h=held_out: emit(
-                        f"Trial {h} / outer temporal seed {s} / epoch {e['epoch']}", **e
-                    ),
-                )
-                fold["histories"][f"outer_seed_{seed}"] = bundle.history
-                outer_dl_parts.append(
-                    predict_cnn_proba(
-                        bundle, windows.samples[outer_test], features[outer_test]
-                    )
-                )
-            outer_dl = np.mean(outer_dl_parts, axis=0)
-        inner_labels = np.concatenate([y[iv] for _, iv, _ in inner_splits])
-        calibrated_ml = calibrated_dl = None
-        if inner_ml:
-            temp = fit_temperature(np.vstack(inner_ml), inner_labels)
-            fold["configuration"]["ml_temperature"] = temp
-            calibrated_ml = temperature_scale(np.vstack(inner_ml), temp)
-            fold["probabilities"]["enhanced_extra_trees"] = temperature_scale(
-                outer_ml, temp
-            ).tolist()
-        if inner_dl:
-            temp = fit_temperature(np.vstack(inner_dl), inner_labels)
-            fold["configuration"]["dl_temperature"] = temp
-            calibrated_dl = temperature_scale(np.vstack(inner_dl), temp)
-            fold["probabilities"]["temporal_feature_net"] = temperature_scale(
-                outer_dl, temp
-            ).tolist()
-        if "hybrid_ensemble" in config.models:
-            # Ties favor ML, appropriate to this small dataset. Outer labels are
-            # unavailable to weight selection and temperature calibration.
-            weights = np.arange(1.0, -0.01, -0.1)
-            blend_scores = [
-                metrics(
-                    inner_labels, w * calibrated_ml + (1 - w) * calibrated_dl, classes
-                )["macro_f1"]
-                for w in weights
-            ]
-            weight = float(weights[int(np.argmax(blend_scores))])
-            fold["configuration"]["ml_weight"] = weight
-            fold["probabilities"]["hybrid_ensemble"] = (
-                weight * np.asarray(fold["probabilities"]["enhanced_extra_trees"])
-                + (1 - weight)
-                * np.asarray(fold["probabilities"]["temporal_feature_net"])
-            ).tolist()
-        checkpoint["folds"].append(fold)
-        atomic_json(checkpoint_path, checkpoint)
-        scores = {
-            name: round(metrics(y[outer_test], np.asarray(p), classes)["macro_f1"], 3)
-            for name, p in fold["probabilities"].items()
-        }
-        emit(
-            f"Completed held-out trial {held_out}: {scores}",
-            percent=5 + 85 * (outer_index + 1) / len(trials),
-        )
-    folds = sorted(checkpoint["folds"], key=lambda f: f["held_out_trial"])
+        outer_dl = np.mean(outer_dl_parts, axis=0)
+
+    # Calibration and blend weight come from inner predictions only.
+    inner_labels = np.concatenate([y[iv] for _, iv, _ in inner_splits])
+    calibrated_ml = calibrated_dl = None
+    if inner_ml:
+        temp = fit_temperature(np.vstack(inner_ml), inner_labels)
+        fold["configuration"]["ml_temperature"] = temp
+        calibrated_ml = temperature_scale(np.vstack(inner_ml), temp)
+        fold["probabilities"]["enhanced_extra_trees"] = temperature_scale(outer_ml, temp).tolist()
+    if inner_dl:
+        temp = fit_temperature(np.vstack(inner_dl), inner_labels)
+        fold["configuration"]["dl_temperature"] = temp
+        calibrated_dl = temperature_scale(np.vstack(inner_dl), temp)
+        fold["probabilities"]["temporal_feature_net"] = temperature_scale(outer_dl, temp).tolist()
+    if "hybrid_ensemble" in config.models:
+        # Ties favor ML, appropriate to this small dataset.
+        weights = np.arange(1.0, -0.01, -0.1)
+        blend_scores = [
+            metrics(inner_labels, w * calibrated_ml + (1 - w) * calibrated_dl, classes)["macro_f1"]
+            for w in weights
+        ]
+        weight = float(weights[int(np.argmax(blend_scores))])
+        fold["configuration"]["ml_weight"] = weight
+        fold["probabilities"]["hybrid_ensemble"] = (
+            weight * np.asarray(fold["probabilities"]["enhanced_extra_trees"])
+            + (1 - weight) * np.asarray(fold["probabilities"]["temporal_feature_net"])
+        ).tolist()
+    return fold
+
+
+# ---- stage 3: aggregate folds -------------------------------------------------
+
+
+def _summarize_models(config, data, folds):
+    """Stitch out-of-fold probabilities per model and score them every way we report."""
+    y, classes, ids = data.labels, data.classes, data.windows.recording_ids
     models, oof = {}, {}
     for name in config.models:
         probabilities = np.empty((len(y), len(classes)))
@@ -604,75 +454,32 @@ def run_experiment(
             "overall": metrics(y, probabilities, classes),
             "mean_fold_macro_f1": float(np.mean([f["macro_f1"] for f in fold_reports])),
             "std_fold_macro_f1": float(np.std([f["macro_f1"] for f in fold_reports])),
-            "recording_level": recording_metrics(
-                y, probabilities, windows.recording_ids, classes
-            ),
-            "smoothed": metrics(
-                y, causal_smooth(probabilities, windows.recording_ids), classes
-            ),
+            "recording_level": recording_metrics(y, probabilities, ids, classes),
+            "smoothed": metrics(y, causal_smooth(probabilities, ids), classes),
         }
         oof[name] = probabilities
-    candidate_names = [
-        name for name in config.models if name not in ("feature_random_forest", "cnn")
-    ]
-    selected = max(
-        candidate_names or list(config.models),
-        key=lambda name: models[name]["overall"]["macro_f1"],
-    )
-    score = models[selected]["overall"]["macro_f1"]
-    baselines = {
-        name: models[name]["overall"]["macro_f1"]
-        for name in ("feature_random_forest", "cnn")
-        if name in models
-    }
-    passed = (
-        config.profile == "submission"
-        and score >= 0.8
-        and len(baselines) == 2
-        and all(score > value for value in baselines.values())
-    )
-    emit(
-        f"Selected {selected}, macro-F1 {score:.3f}; fitting deployment artifact",
-        percent=92,
-    )
+    return models, oof
+
+
+# ---- stage 4: deployment model --------------------------------------------------
+
+
+def _fit_deployment(artifact, config, data, features, folds, seeds, token, emit):
+    """Refit the selected model on all recordings using fold-voted settings.
+
+    Returns the tree feature importances when the deployed model has a tree.
+    """
+    selected = artifact["model_type"]
+    windows, y, classes = data.windows, data.labels, data.classes
     configurations = [f["configuration"] for f in folds]
-    artifact = {
-        "format_version": 2,
-        "project_version": "1.0.0",
-        "evaluation_protocol": "nested_leave_one_trial_out",
-        "model_type": selected,
-        "class_names": classes,
-        "sample_rate_hz": config.target_sample_rate_hz,
-        "window_seconds": config.window_seconds,
-        "hop_seconds": config.hop_seconds,
-        "feature_count": len(ENHANCED_FEATURE_NAMES),
-        "feature_names": list(ENHANCED_FEATURE_NAMES),
-        "confidence_threshold": rejection_threshold(oof[selected], y),
-        "dataset_fingerprint": dataset_hash,
-        "preprocessing": {
-            "channel_order": [f"muscle{i}_filtered_mV" for i in range(1, 5)],
-            "resampling": "polyphase",
-            "row_policy": "complete_rows",
-            "clock": "acquisition_row_order_at_median_positive_timestamp_rate",
-        },
-        "config": settings,
-        "run_id": run_key,
-    }
+    importance = None
     if selected in ("enhanced_extra_trees", "hybrid_ensemble"):
-        votes = Counter(
-            json.dumps(c["extra_trees"], sort_keys=True) for c in configurations
-        )
+        votes = Counter(json.dumps(c["extra_trees"], sort_keys=True) for c in configurations)
         parameters = json.loads(votes.most_common(1)[0][0])
-        artifact["model"] = _fit_tree_cancellable(
-            features, y, parameters, config.seeds[0], token
-        )
-        artifact["ml_temperature"] = float(
-            np.median([c["ml_temperature"] for c in configurations])
-        )
+        artifact["model"] = _fit_tree_cancellable(features, y, parameters, config.seeds[0], token)
+        artifact["ml_temperature"] = float(np.median([c["ml_temperature"] for c in configurations]))
         artifact["tree_parameters"] = parameters
         importance = artifact["model"].feature_importances_
-    else:
-        importance = None
     if selected in ("temporal_feature_net", "hybrid_ensemble"):
         epochs = max(1, int(np.median([c["temporal_epochs"] for c in configurations])))
         artifact["cnn_bundles"] = [
@@ -685,24 +492,16 @@ def run_experiment(
                 seed=seed,
                 features=features,
                 check_cancel=token.check,
-                progress=lambda e, s=seed: emit(
-                    f"Deployment temporal seed {s} / epoch {e['epoch']}", **e
-                ),
+                progress=lambda e, s=seed: emit(f"Deployment temporal seed {s} / epoch {e['epoch']}", **e),
             )
             for seed in seeds
         ]
-        artifact["dl_temperature"] = float(
-            np.median([c["dl_temperature"] for c in configurations])
-        )
+        artifact["dl_temperature"] = float(np.median([c["dl_temperature"] for c in configurations]))
         artifact["temporal_epochs"] = epochs
     if selected == "hybrid_ensemble":
-        artifact["ml_weight"] = float(
-            np.median([c["ml_weight"] for c in configurations])
-        )
+        artifact["ml_weight"] = float(np.median([c["ml_weight"] for c in configurations]))
     if selected == "feature_random_forest":
-        artifact["model"] = make_random_forest(config.seeds[0], config.rf_trees).fit(
-            base_features, y
-        )
+        artifact["model"] = make_random_forest(config.seeds[0], config.rf_trees).fit(features[:, :40], y)
     if selected == "cnn":
         artifact["cnn_bundle"] = fit_cnn(
             windows.samples,
@@ -713,30 +512,31 @@ def run_experiment(
             seed=config.seeds[0],
             check_cancel=token.check,
         )
-    versions = {
+    return importance
+
+
+def _dependency_versions():
+    return {
         package: importlib.metadata.version(package)
-        for package in (
-            "numpy",
-            "pandas",
-            "scipy",
-            "scikit-learn",
-            "torch",
-            "joblib",
-            "PyQt6",
-        )
+        for package in ("numpy", "pandas", "scipy", "scikit-learn", "torch", "joblib")
     }
-    artifact["dependency_versions"] = versions
-    artifact_path = output / "emg_activitynet_model.joblib"
-    report = {
+
+
+# ---- stage 5: report ------------------------------------------------------------
+
+
+def _build_report(config, run_key, data, models, selected, baselines, passed, artifact, artifact_path, folds, importance, elapsed_s):
+    score = models[selected]["overall"]["macro_f1"]
+    return {
         "project_version": "1.0.0",
         "run_id": run_key,
-        "config": settings,
+        "config": asdict(config),
         "dataset": {
-            "recordings": len(recordings),
-            "windows": len(y),
-            "classes": classes,
+            "recordings": len(data.recordings),
+            "windows": len(data.labels),
+            "classes": data.classes,
             "sample_rate_hz": config.target_sample_rate_hz,
-            "fingerprint": dataset_hash,
+            "fingerprint": data.fingerprint,
             "files": [
                 {
                     "file": r.path.name,
@@ -748,25 +548,18 @@ def run_experiment(
                     "timing_reversals": r.timing_reversals,
                     "timing_duplicates": r.timing_duplicates,
                 }
-                for r in recordings
+                for r in data.recordings
             ],
         },
-        "windowing": {
-            "window_seconds": config.window_seconds,
-            "hop_seconds": config.hop_seconds,
-        },
+        "windowing": {"window_seconds": config.window_seconds, "hop_seconds": config.hop_seconds},
         "split": "Nested leave-one-trial-out; tuning, early stopping, temperatures, and weights use inner trials only",
         "models": models,
         "selected_model": selected,
         "confidence_threshold": artifact["confidence_threshold"],
         "artifact": str(artifact_path.resolve()),
-        "dependency_versions": versions,
+        "dependency_versions": artifact["dependency_versions"],
         "fold_assignments": [
-            {
-                k: v
-                for k, v in f.items()
-                if k not in ("probabilities", "histories", "test_indices")
-            }
+            {k: v for k, v in f.items() if k not in ("probabilities", "histories", "test_indices")}
             for f in folds
         ],
         "learning_histories": {str(f["held_out_trial"]): f["histories"] for f in folds},
@@ -783,29 +576,136 @@ def run_experiment(
             "baselines": baselines,
             "submission_profile": config.profile == "submission",
         },
-        "elapsed_s": time.monotonic() - start,
+        "elapsed_s": elapsed_s,
         "warning": "One participant and three trials per activity. Model-family selection uses outer CV; an independent future session is needed for confirmation. Confidence rejection is not unseen-activity validation.",
     }
-    # Check cancellation before the publish stage. A completed deployment model
-    # and its report each replace their target atomically.
+
+
+# ---- orchestration --------------------------------------------------------------
+
+
+def run_experiment(
+    config: ExperimentConfig, progress_callback=None, cancel_token=None
+) -> ExperimentResult:
+    config.validate()
+    token = cancel_token or CancelToken()
+    start = time.monotonic()
+
+    def emit(message, **details):
+        token.check()
+        if progress_callback:
+            progress_callback({"message": message, "elapsed_s": time.monotonic() - start, **details})
+
+    torch, _ = require_torch()
+    torch.set_num_threads(config.cpu_threads)
+    seeds = config.seeds if config.profile == "submission" else config.seeds[:1]
+
+    # 1. Data, identity, and resume state.
+    emit("Validating recordings and preparing windows", percent=0)
+    data = prepare_data(config)
+    output = Path(config.output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    compatible_keys = checkpoint_keys(config, data.fingerprint)
+    run_key = compatible_keys[0]
+    checkpoint_path = output / "checkpoint.json"
+    checkpoint = {"key": run_key, "folds": []}
+    if config.resume and checkpoint_path.exists():
+        previous = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        if previous.get("key") in compatible_keys:
+            checkpoint = previous
+            run_key = previous["key"]
+            emit(f"Resuming {len(checkpoint['folds'])} completed outer folds")
+    emit("Extracting 156 time, frequency, and cross-channel features", percent=2)
+    features = _extract_features(data.windows.samples, config.target_sample_rate_hz, token)
+    emit(f"Dataset ready: {len(data.recordings)} recordings, {len(data.labels)} windows", percent=5)
+
+    # 2. One outer fold per held-out trial, checkpointed as each completes.
+    grid = _tree_grid(config)
+    for outer_index, held_out in enumerate(data.trials):
+        if any(fold["held_out_trial"] == held_out for fold in checkpoint["folds"]):
+            continue
+        emit(
+            f"Outer trial {held_out}: training fixed baselines",
+            percent=5 + 85 * outer_index / len(data.trials),
+            outer_trial=held_out,
+        )
+        fold = _train_fold(config, data, features, held_out, grid, seeds, token, emit)
+        checkpoint["folds"].append(fold)
+        atomic_json(checkpoint_path, checkpoint)
+        scores = {
+            name: round(metrics(data.labels[fold["test_indices"]], np.asarray(p), data.classes)["macro_f1"], 3)
+            for name, p in fold["probabilities"].items()
+        }
+        emit(
+            f"Completed held-out trial {held_out}: {scores}",
+            percent=5 + 85 * (outer_index + 1) / len(data.trials),
+        )
+    folds = sorted(checkpoint["folds"], key=lambda f: f["held_out_trial"])
+
+    # 3. Aggregate out-of-fold scores and pick the best non-baseline candidate.
+    models, oof = _summarize_models(config, data, folds)
+    candidates = [name for name in config.models if name not in BASELINES]
+    selected = max(candidates or list(config.models), key=lambda name: models[name]["overall"]["macro_f1"])
+    score = models[selected]["overall"]["macro_f1"]
+    baselines = {name: models[name]["overall"]["macro_f1"] for name in BASELINES if name in models}
+    passed = (
+        config.profile == "submission"
+        and score >= 0.8
+        and len(baselines) == 2
+        and all(score > value for value in baselines.values())
+    )
+    emit(f"Selected {selected}, macro-F1 {score:.3f}; fitting deployment artifact", percent=92)
+
+    # 4. Deployment artifact fitted on every recording.
+    artifact = {
+        "format_version": 2,
+        "project_version": "1.0.0",
+        "evaluation_protocol": "nested_leave_one_trial_out",
+        "model_type": selected,
+        "class_names": data.classes,
+        "sample_rate_hz": config.target_sample_rate_hz,
+        "window_seconds": config.window_seconds,
+        "hop_seconds": config.hop_seconds,
+        "feature_count": len(ENHANCED_FEATURE_NAMES),
+        "feature_names": list(ENHANCED_FEATURE_NAMES),
+        "confidence_threshold": rejection_threshold(oof[selected], data.labels),
+        "dataset_fingerprint": data.fingerprint,
+        "preprocessing": {
+            "channel_order": [f"muscle{i}_filtered_mV" for i in range(1, 5)],
+            "resampling": "polyphase",
+            "row_policy": "complete_rows",
+            "clock": "acquisition_row_order_at_median_positive_timestamp_rate",
+        },
+        "config": asdict(config),
+        "run_id": run_key,
+    }
+    importance = _fit_deployment(artifact, config, data, features, folds, seeds, token, emit)
+    artifact["dependency_versions"] = _dependency_versions()
+    artifact_path = output / "emg_activitynet_model.joblib"
+    report = _build_report(
+        config, run_key, data, models, selected, baselines, passed,
+        artifact, artifact_path, folds, importance, time.monotonic() - start,
+    )
+
+    # 5. Publish atomically; a cancel before this point leaves previous outputs intact.
     token.check()
     atomic_joblib(artifact_path, artifact)
     atomic_json(output / "metrics.json", report)
-    atomic_json(output / "experiment_config.json", settings)
+    atomic_json(output / "experiment_config.json", asdict(config))
     import pandas as pd
 
-    prediction_frame = pd.DataFrame(
+    frame = pd.DataFrame(
         {
-            "recording": windows.recording_ids,
-            "trial": windows.trials,
-            "window_start_s": windows.start_times_s,
-            "actual": windows.labels,
+            "recording": data.windows.recording_ids,
+            "trial": data.windows.trials,
+            "window_start_s": data.windows.start_times_s,
+            "actual": data.windows.labels,
         }
     )
     for name, p in oof.items():
-        prediction_frame[f"prediction_{name}"] = np.asarray(classes)[p.argmax(1)]
-        prediction_frame[f"confidence_{name}"] = p.max(1)
-    prediction_frame.to_csv(output / "out_of_fold_predictions.csv", index=False)
+        frame[f"prediction_{name}"] = np.asarray(data.classes)[p.argmax(1)]
+        frame[f"confidence_{name}"] = p.max(1)
+    frame.to_csv(output / "out_of_fold_predictions.csv", index=False)
     from ..evaluation.reporting import export_report
 
     export_report(report, output / "report")

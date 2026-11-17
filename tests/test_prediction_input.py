@@ -70,11 +70,12 @@ class PredictionInputTests(unittest.TestCase):
         from emg_activitynet.inference.replay import predict_recording
         from emg_activitynet.models.artifacts import load_artifact
 
+        model_path = Path("artifacts_v1/emg_activitynet_model.joblib")
+        if not model_path.exists():
+            self.skipTest("Train a model first: python -m emg_activitynet.train")
         self.frame.to_csv(self.path, index=False)
         result = predict_recording(
-            self.path,
-            load_artifact("artifacts/emg_activitynet_model.joblib"),
-            sample_rate_hz=1000,
+            self.path, load_artifact(model_path), sample_rate_hz=1000
         )
         self.assertEqual(result.summary["windows"], 2)
         self.assertIn(

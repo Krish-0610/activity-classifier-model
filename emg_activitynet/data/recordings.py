@@ -188,42 +188,6 @@ def resample_recording(recording: Recording, target_hz: float = 1000.0) -> Recor
     )
 
 
-def catalog_dataset(data_dir: str | Path) -> dict:
-    """Collect usable recordings and exclusions without hiding validation errors."""
-    recordings, files = [], []
-    filtered = set(discover_filtered_files(data_dir))
-    for path in sorted(Path(data_dir).glob("*.csv")):
-        entry = {"file": path.name, "path": str(path.resolve())}
-        if path not in filtered:
-            metadata = parse_metadata(path)
-            entry.update(
-                status="excluded",
-                activity=metadata.get("exercise", "—"),
-                trial=metadata.get("trial_no", "—"),
-                reason="Raw or long-format companion; exploration only",
-            )
-        else:
-            try:
-                recording = load_recording(path)
-                recordings.append(recording)
-                entry.update(
-                    status="usable",
-                    activity=recording.exercise,
-                    trial=recording.trial_no,
-                    sample_rate_hz=recording.sample_rate_hz,
-                    samples=len(recording.samples),
-                    duration_s=len(recording.samples) / recording.sample_rate_hz,
-                    edge_rows_removed=recording.edge_rows_removed,
-                    interior_rows_removed=recording.interior_rows_removed,
-                    timing_reversals=recording.timing_reversals,
-                    timing_duplicates=recording.timing_duplicates,
-                )
-            except (ValueError, OSError, KeyError) as error:
-                entry.update(status="invalid", reason=str(error))
-        files.append(entry)
-    return {"recordings": recordings, "files": files}
-
-
 def load_dataset(data_dir: str | Path) -> list[Recording]:
     """Load all wide filtered recordings and fail if the expected set is absent."""
     paths = discover_filtered_files(data_dir)

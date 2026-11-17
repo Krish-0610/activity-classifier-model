@@ -2,19 +2,15 @@
 
 from .training.cli import (
     build_parser,
-    calibrate_threshold,
     config_from_arguments,
     main,
-    prepare_windows,
     train,
 )
 
 __all__ = [
     "build_parser",
-    "calibrate_threshold",
     "config_from_arguments",
     "main",
-    "prepare_windows",
     "train",
 ]
 

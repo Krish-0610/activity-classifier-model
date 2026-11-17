@@ -5,4 +5,3 @@ scikit-learn>=1.5,<2
 torch>=2.4,<3
 joblib>=1.4,<2
 matplotlib>=3.8,<4
-PyQt6>=6.7,<7

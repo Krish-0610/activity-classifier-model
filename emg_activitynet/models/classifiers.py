@@ -8,14 +8,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
-def require_sklearn():
-    from sklearn.ensemble import RandomForestClassifier
-    from sklearn.pipeline import Pipeline
-    from sklearn.preprocessing import StandardScaler
-
-    return RandomForestClassifier, Pipeline, StandardScaler
-
-
 def require_torch():
     import torch
     from torch import nn
@@ -31,13 +23,16 @@ def set_seed(seed: int) -> None:
 
 
 def make_random_forest(seed: int, n_estimators: int = 300):
-    RF, Pipeline, StandardScaler = require_sklearn()
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+
     return Pipeline(
         [
             ("scaler", StandardScaler()),
             (
                 "classifier",
-                RF(
+                RandomForestClassifier(
                     n_estimators=n_estimators,
                     random_state=seed,
                     n_jobs=1,
@@ -90,9 +85,10 @@ def build_cnn(n_classes: int):
     return EMGCNN()
 
 
-def build_temporal(n_classes: int, n_features: int = 156, *, interim: bool = False):
+def build_temporal(n_classes: int, n_features: int = 156):
+    """Dual-branch network: dilated temporal convolutions plus a dense feature branch."""
     torch, nn = require_torch()
-    channels = 48 if interim else 32
+    channels = 32
 
     class ResidualBlock(nn.Module):
         def __init__(self, dilation):
@@ -122,30 +118,28 @@ def build_temporal(n_classes: int, n_features: int = 156, *, interim: bool = Fal
         def __init__(self):
             super().__init__()
             self.features = nn.Sequential(
-                nn.Conv1d(4, channels, 9, stride=2 if interim else 4, padding=4),
+                nn.Conv1d(4, channels, 9, stride=4, padding=4),
                 nn.BatchNorm1d(channels),
                 nn.GELU(),
                 ResidualBlock(1),
                 ResidualBlock(2),
                 ResidualBlock(4),
             )
-            if not interim:
-                self.feature_branch = nn.Sequential(
-                    nn.Linear(n_features, 64),
-                    nn.GELU(),
-                    nn.Dropout(0.2),
-                    nn.Linear(64, 32),
-                    nn.GELU(),
-                )
+            self.feature_branch = nn.Sequential(
+                nn.Linear(n_features, 64),
+                nn.GELU(),
+                nn.Dropout(0.2),
+                nn.Linear(64, 32),
+                nn.GELU(),
+            )
             self.classifier = nn.Sequential(
                 nn.Linear(96, 64), nn.GELU(), nn.Dropout(0.3), nn.Linear(64, n_classes)
             )
 
-        def forward(self, x, features=None):
+        def forward(self, x, features):
             x = self.features(x)
             pooled = torch.cat((x.mean(dim=2), x.amax(dim=2)), dim=1)
-            if not interim:
-                pooled = torch.cat((pooled, self.feature_branch(features)), dim=1)
+            pooled = torch.cat((pooled, self.feature_branch(features)), dim=1)
             return self.classifier(pooled)
 
     return TemporalNet()
@@ -310,17 +304,13 @@ def predict_cnn_proba(
     bundle: CNNBundle, windows: np.ndarray, features=None, batch_size=64
 ):
     torch, _ = require_torch()
-    if "feature_branch.0.weight" in bundle.state_dict:
+    enhanced = bundle.architecture != "legacy"
+    if enhanced:
         if features is None:
             raise ValueError("Temporal-feature model requires enhanced features")
         model = build_temporal(bundle.n_classes, features.shape[1])
-        enhanced = True
-    elif "classifier.0.weight" in bundle.state_dict:
-        model = build_temporal(bundle.n_classes, interim=True)
-        enhanced = False
     else:
         model = build_cnn(bundle.n_classes)
-        enhanced = False
     model.load_state_dict(bundle.state_dict)
     model.eval()
     results = []

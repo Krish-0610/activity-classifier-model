@@ -8,8 +8,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .data.features import ENHANCED_FEATURE_NAMES, extract_enhanced_features
-from .data.recordings import make_windows, resample_recording
+from .common import atomic_joblib, atomic_json
+from .cross_patient import (
+    ACTIVITY_ALIASES,
+    EVALUATION_PARTICIPANT,
+    TEST_TRIALS,
+    TRAIN_PARTICIPANTS,
+    prepare_participant_windows,
+    split_indices,
+)
+from .data.features import ENHANCED_FEATURE_NAMES
+from .evaluation.metrics import metrics, recording_report, rejection_threshold
 from .models.artifacts import load_artifact
 from .models.classifiers import (
     fit_cnn,
@@ -19,40 +28,7 @@ from .models.classifiers import (
     temperature_scale,
 )
 from .paths import PROJECT_ROOT
-from .train_v2 import (
-    ACTIVITY_ALIASES,
-    EVALUATION_PARTICIPANT,
-    TEST_TRIALS,
-    TRAIN_PARTICIPANTS,
-    collect_recordings,
-    recording_report,
-    split_indices,
-)
-from .training.experiment import atomic_joblib, atomic_json, fingerprint, metrics, rejection_threshold
-
-
-def prepare_transfer_data(data_dir: Path):
-    records, classes = collect_recordings(data_dir)
-    windows, features, labels, participants, trials, ids, starts = [], [], [], [], [], [], []
-    label_index = {name: i for i, name in enumerate(classes)}
-    for person, record in records:
-        batch = make_windows(resample_recording(record, 1000.0))
-        windows.append(batch.samples)
-        features.append(np.vstack([
-            extract_enhanced_features(batch.samples[start : start + 128], 1000.0)
-            for start in range(0, len(batch.samples), 128)
-        ]))
-        count = len(batch.samples)
-        labels.extend([label_index[record.exercise]] * count)
-        participants.extend([person] * count)
-        trials.extend([record.trial_no] * count)
-        ids.extend([str(record.path.resolve())] * count)
-        starts.extend(batch.start_times_s)
-    return (
-        np.concatenate(windows), np.vstack(features), np.asarray(labels),
-        np.asarray(participants), np.asarray(trials), np.asarray(ids),
-        np.asarray(starts), classes, records,
-    )
+from .training.experiment import fingerprint
 
 
 def select_blend(ml_probabilities, dl_probabilities, labels, recording_ids, classes):
@@ -88,12 +64,11 @@ def run(data_dir: Path, output_dir: Path, template_model: Path):
     template = load_artifact(template_model)
     if template["model_type"] != "hybrid_ensemble":
         raise ValueError("Template model must be the v1 hybrid ensemble")
-    signals, features, y, participants, trials, ids, starts, classes, records = (
-        prepare_transfer_data(Path(data_dir))
-    )
+    d = prepare_participant_windows(Path(data_dir))
+    signals, features, y, ids, classes = d.signals, d.features, d.labels, d.recording_ids, d.classes
     if classes != template["class_names"]:
         raise ValueError("Activity classes differ from the v1 template")
-    train, validation, test = split_indices(participants, trials, ids)
+    train, validation, test = split_indices(d.participants, d.trials, ids)
     print(f"Windows: train={len(train)}, validation={len(validation)}, test={len(test)}", flush=True)
     tree_parameters = template["tree_parameters"]
     tree = make_extra_trees(42, **tree_parameters).fit(features[train], y[train])
@@ -151,7 +126,7 @@ def run(data_dir: Path, output_dir: Path, template_model: Path):
         "feature_names": list(ENHANCED_FEATURE_NAMES),
         "confidence_threshold": threshold,
         "preprocessing": template.get("preprocessing"),
-        "dataset_fingerprint": fingerprint([record for person, record in records if person in TRAIN_PARTICIPANTS]),
+        "dataset_fingerprint": fingerprint([record for person, record in d.records if person in TRAIN_PARTICIPANTS]),
         "tree_parameters": tree_parameters,
         "temporal_epochs": epochs,
         "seeds": list(seeds),
@@ -206,8 +181,8 @@ def run(data_dir: Path, output_dir: Path, template_model: Path):
     atomic_json(output_dir / "metrics.json", report)
     pd.DataFrame({
         "recording": ids[test],
-        "trial": trials[test],
-        "window_start_s": starts[test],
+        "trial": d.trials[test],
+        "window_start_s": d.start_times[test],
         "actual": np.asarray(classes)[y[test]],
         "predicted": np.asarray(classes)[ensemble_test.argmax(1)],
         "confidence": ensemble_test.max(1),

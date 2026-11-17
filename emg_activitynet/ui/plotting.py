@@ -1,13 +1,10 @@
-"""Prediction charts, using only the loaded recording and its model outputs."""
+"""Backend-agnostic prediction charts shared by the Qt and Tkinter canvases."""
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
-from PyQt6.QtWidgets import QSizePolicy
 from scipy.signal import welch
 
-from .theme import CHANNEL_COLORS
+CHANNEL_COLORS = ("#5765db", "#078b8d", "#cb8512", "#c04b83")
 
 
 def display_trace(times, values, max_points=2400):
@@ -23,15 +20,8 @@ def display_trace(times, values, max_points=2400):
     return times[indices], values[indices]
 
 
-class PlotCanvas(FigureCanvasQTAgg):
-    def __init__(self, rows=1):
-        figure = Figure(figsize=(8, 4), layout="constrained", facecolor="white")
-        super().__init__(figure)
-        # Matplotlib's size hint follows the resized figure. Ignoring that hint
-        # prevents a tab/scroll-area layout feedback loop on Windows Qt.
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.axes = np.asarray(figure.subplots(rows, 1, squeeze=False)).ravel()
-        self.setMinimumHeight(240)
+class PlotMethods:
+    """Drawing methods for any Matplotlib canvas exposing figure and draw_idle."""
 
     def reset_axes(self, rows=1, height_ratios=None):
         self.figure.clear()

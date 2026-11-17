@@ -2,7 +2,6 @@
 
 from .inference.replay import (
     ReplayResult,
-    iter_replay_events,
     main,
     predict_probabilities,
     predict_recording,
@@ -11,7 +10,6 @@ from .inference.replay import (
 
 __all__ = [
     "ReplayResult",
-    "iter_replay_events",
     "main",
     "predict_probabilities",
     "predict_recording",

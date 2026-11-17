@@ -12,13 +12,14 @@ import pandas as pd
 
 from ..data.features import extract_enhanced_features, extract_features
 from ..data.recordings import (
+    Recording,
     load_prediction_recording,
     make_windows,
     resample_recording,
 )
 from ..models.artifacts import load_artifact
 from ..models.classifiers import predict_cnn_proba, temperature_scale
-from ..training.experiment import causal_smooth
+from ..evaluation.metrics import causal_smooth
 
 
 def predict_probabilities(artifact: dict, windows: np.ndarray) -> np.ndarray:
@@ -59,7 +60,18 @@ def predict_probabilities(artifact: dict, windows: np.ndarray) -> np.ndarray:
 class ReplayResult:
     frame: pd.DataFrame
     summary: dict
-    recording: object
+    recording: Recording
+
+
+def reject_raw_input(input_csv):
+    """Refuse raw-only CSVs before any model work; filtering is not implemented."""
+    columns = pd.read_csv(input_csv, comment="#", nrows=0).columns
+    if all(f"muscle{i}_raw_mV" in columns for i in range(1, 5)) and not all(
+        f"muscle{i}_filtered_mV" in columns for i in range(1, 5)
+    ):
+        raise ValueError(
+            "Raw EMG is not supported yet. Choose a filtered recording; filtering will be added later."
+        )
 
 
 def predict_recording(
@@ -70,9 +82,12 @@ def predict_recording(
     *,
     sample_rate_hz=None,
 ):
-    import torch
+    try:
+        import torch
 
-    torch.set_num_threads(int(artifact.get("config", {}).get("cpu_threads", 2)))
+        torch.set_num_threads(int(artifact.get("config", {}).get("cpu_threads", 2)))
+    except ImportError:
+        pass  # tree-only artifacts do not need torch
     if cancel_token:
         cancel_token.check()
     recording = resample_recording(
@@ -139,11 +154,6 @@ def replay(
 ) -> tuple[pd.DataFrame, dict]:
     result = predict_recording(input_csv, load_artifact(artifact_path))
     return result.frame, result.summary
-
-
-def iter_replay_events(result: ReplayResult):
-    """Yield causal rolling events; the GUI reveals the final summary on completion."""
-    yield from result.frame.to_dict(orient="records")
 
 
 def main() -> None:
