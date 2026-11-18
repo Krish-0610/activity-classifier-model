@@ -5,7 +5,6 @@ import unittest
 from types import SimpleNamespace
 
 import numpy as np
-import pandas as pd
 
 
 class PredictionChartTests(unittest.TestCase):
@@ -72,49 +71,6 @@ class PredictionChartTests(unittest.TestCase):
             self.assertEqual(axis.get_ylabel(), f"M{index + 1}\n(mV)")
             self.assertEqual(axis.get_xlim(), (0, 3.999))
         np.testing.assert_array_equal(self.recording.samples, before)
-
-    def test_spectrum_uses_recording_rate_and_known_signal_peaks(self):
-        self.canvas.plot_spectrum(self.recording)
-        axis = self.canvas.axes[0]
-        self.assertEqual(axis.get_xlim(), (0, 500))
-        self.assertIn("mV²", axis.get_ylabel())
-        for line, frequency in zip(axis.lines, (20, 40, 60, 80), strict=True):
-            peak = line.get_xdata()[line.get_ydata().argmax()]
-            self.assertAlmostEqual(peak, frequency, delta=0.5)
-
-    def test_timeline_confidence_threshold_and_low_confidence_category(self):
-        frame = pd.DataFrame(
-            {
-                "window_end_s": [1, 1.5],
-                "confidence": [0.9, 0.3],
-                "predicted_activity": ["walking", "low_confidence/unknown"],
-                "smoothed_activity": ["walking", "walking"],
-            }
-        )
-        self.canvas.plot_timeline(frame, ["walking"], 0.5)
-        confidence, activity = self.canvas.axes
-        np.testing.assert_allclose(confidence.lines[0].get_ydata(), [90, 30])
-        np.testing.assert_allclose(confidence.lines[1].get_ydata(), [50, 50])
-        self.assertEqual(activity.get_yticklabels()[-1].get_text(), "Low confidence")
-        self.assertEqual(activity.lines[1].get_linestyle(), "--")
-
-    def test_constant_signal_has_explicit_zero_power_empty_state(self):
-        self.recording.samples[:] = 0
-        self.canvas.plot_spectrum(self.recording)
-        self.assertIn("spectral power is zero", self.canvas.axes[0].texts[0].get_text())
-
-    def test_single_window_timeline_uses_visible_point_markers(self):
-        frame = pd.DataFrame(
-            {
-                "window_end_s": [1],
-                "confidence": [0.9],
-                "predicted_activity": ["walking"],
-                "smoothed_activity": ["walking"],
-            }
-        )
-        self.canvas.plot_timeline(frame, ["walking"], 0.5)
-        self.assertEqual(self.canvas.axes[0].lines[0].get_marker(), "o")
-        self.assertEqual(self.canvas.axes[1].lines[0].get_marker(), "o")
 
 
 if __name__ == "__main__":

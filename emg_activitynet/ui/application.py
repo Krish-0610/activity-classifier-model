@@ -60,8 +60,6 @@ class LoginDialog(tk.Toplevel):
         ttk.Button(buttons, text="Create account", command=self._create_account).pack(side="left", padx=6)
         self.password.bind("<Return>", lambda _e: self._login())
         self.protocol("WM_DELETE_WINDOW", self.destroy)
-        # The parent is withdrawn until sign-in succeeds, so macOS maps a
-        # transient child at 1x1. Size and centre the dialog explicitly instead.
         self.update_idletasks()
         width, height = self.winfo_reqwidth(), self.winfo_reqheight()
         x = (self.winfo_screenwidth() - width) // 2
@@ -109,7 +107,7 @@ class MainWindow(tk.Tk):
         self.data_dir = ROOT / "data"
         self.output_dir = ROOT / "artifacts_v1"
         self.model_path = self.output_dir / "emg_activitynet_model.joblib"
-        self.job = None  # (thread, token)
+        self.job = None
         self.events = queue.Queue()
         self.close_when_idle = False
         self.result = None
@@ -123,7 +121,6 @@ class MainWindow(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
 
-    # ---- layout -----------------------------------------------------------
     def _build(self):
         style = ttk.Style(self)
         style.configure("Brand.TLabel", font=("Helvetica", 24, "bold"))
@@ -202,10 +199,7 @@ class MainWindow(tk.Tk):
         self.tabs.grid(row=0, column=0, sticky="nsew")
         self.tabs.bind("<<NotebookTabChanged>>", lambda _e: self._update_export_state())
         self.signal_canvas = TkPlotCanvas(self.tabs, 4)
-        self.spectrum_canvas = TkPlotCanvas(self.tabs)
-        self.timeline_canvas = TkPlotCanvas(self.tabs, 2)
-        for name, canvas in (("Signals", self.signal_canvas), ("Spectrum", self.spectrum_canvas), ("Activity timeline", self.timeline_canvas)):
-            self.tabs.add(canvas.get_tk_widget(), text=name)
+        self.tabs.add(self.signal_canvas.get_tk_widget(), text="Signals")
         columns = ("End (s)", "Window decision", "Confidence", "Smoothed estimate", "Accepted")
         table_frame = ttk.Frame(self.tabs)
         self.table = ttk.Treeview(table_frame, columns=columns, show="headings")
@@ -250,7 +244,6 @@ class MainWindow(tk.Tk):
         self.chart_button = ttk.Button(exports, text="Save chart…", command=self._save_chart)
         self.chart_button.pack(side="left", padx=4)
 
-    # ---- user -------------------------------------------------------------
     def set_user(self, user_id, username, store):
         """Attach a signed-in user; predictions are recorded and history shown."""
         self.user_id, self.store = user_id, store
@@ -278,7 +271,6 @@ class MainWindow(tk.Tk):
         self.csv_var.set(row["recording"])
         self.status.set("Loaded from history. Press Predict activity to run it again.")
 
-    # ---- state ------------------------------------------------------------
     def csv_path(self):
         value = self.csv_var.get().strip().strip('"')
         return Path(value) if value else None
@@ -296,8 +288,6 @@ class MainWindow(tk.Tk):
         self.table.delete(*self.table.get_children())
         for canvas, text in (
             (self.signal_canvas, "Load a filtered recording to see its four channels."),
-            (self.spectrum_canvas, "Signal frequency content will appear here."),
-            (self.timeline_canvas, "Activity and confidence over time will appear here."),
             (self.probability_canvas, "Class probabilities appear after prediction."),
         ):
             canvas.show_placeholder(text)
@@ -324,9 +314,8 @@ class MainWindow(tk.Tk):
         for widget in (self.play_button, self.reset_button, self.export_button):
             widget.configure(state=state)
         self.speed.configure(state="readonly" if ready else "disabled")
-        self.chart_button.configure(state="normal" if ready and self.tabs.index("current") < 3 else "disabled")
+        self.chart_button.configure(state="normal" if ready and self.tabs.index("current") == 0 else "disabled")
 
-    # ---- input --------------------------------------------------------------
     def _choose_csv(self):
         path = filedialog.askopenfilename(title="Choose filtered EMG recording", initialdir=self.data_dir, filetypes=[("CSV recordings", "*.csv")])
         if path:
@@ -339,7 +328,6 @@ class MainWindow(tk.Tk):
             self.model_label.configure(text=self.model_path.name)
             self._invalidate()
 
-    # ---- background job ---------------------------------------------------
     def _start_prediction(self):
         if self.job:
             return
@@ -370,7 +358,7 @@ class MainWindow(tk.Tk):
                 events.put(("finished", result))
             except ExperimentCancelled:
                 events.put(("cancelled", None))
-            except Exception as error:  # noqa: BLE001 - report worker failures in the UI
+            except Exception as error:
                 events.put(("failed", f"{type(error).__name__}: {error}"))
             finally:
                 events.put(("done", None))
@@ -426,7 +414,6 @@ class MainWindow(tk.Tk):
         else:
             self.destroy()
 
-    # ---- results ------------------------------------------------------------
     def _on_finished(self, result):
         self.result = result
         summary = result.summary
@@ -447,7 +434,6 @@ class MainWindow(tk.Tk):
         self.stat_labels["windows"].configure(text=f"{len(result.frame):,}")
         self.progress["value"] = 100
         self.status.set("Prediction complete. Explore the recording below. Timing follows aligned acquisition row order.")
-        self.spectrum_canvas.plot_spectrum(recording)
         self.table_rows = [
             self.table.insert("", "end", values=(f"{entry.window_end_s:.2f}", activity_name(entry.predicted_activity), f"{entry.confidence:.1%}", activity_name(entry.smoothed_activity), "Yes" if entry.accepted else "No"))
             for entry in result.frame.itertuples()
@@ -460,14 +446,12 @@ class MainWindow(tk.Tk):
     def _show_full_recording(self):
         frame = self.result.frame
         self.signal_canvas.plot_signals(self.result.recording)
-        self.timeline_canvas.plot_timeline(frame, self.replay_classes, self.result.summary["confidence_threshold"])
         values = frame[[f"probability_{name}" for name in self.replay_classes]].mean().to_numpy()
         self.probability_canvas.plot_probabilities(self.replay_classes, values)
         for row in self.table_rows:
             self.table.reattach(row, "", "end")
         self._update_export_state()
 
-    # ---- playback -----------------------------------------------------------
     def _stop_replay_timer(self):
         if self.replay_after is not None:
             self.after_cancel(self.replay_after)
@@ -490,7 +474,6 @@ class MainWindow(tk.Tk):
             self.replay_index = 0
             for row in self.table.get_children():
                 self.table.detach(row)
-            self.timeline_canvas.show_placeholder("Playback begins with the first prediction window.")
             self.probability_canvas.show_placeholder("Window probabilities appear during playback.")
         self.play_button.configure(text="Pause recording")
         self.replay_after = self.after(self._interval_ms(), self._advance_replay)
@@ -503,7 +486,6 @@ class MainWindow(tk.Tk):
         self.replay_index += 1
         entry = frame.iloc[self.replay_index - 1]
         self.signal_canvas.plot_signals(self.result.recording, float(entry.window_end_s))
-        self.timeline_canvas.plot_timeline(frame.iloc[: self.replay_index], self.replay_classes, self.result.summary["confidence_threshold"])
         self.probability_canvas.plot_probabilities(self.replay_classes, entry[[f"probability_{n}" for n in self.replay_classes]].to_numpy(dtype=float), "Current window probabilities")
         self.table.reattach(self.table_rows[self.replay_index - 1], "", "end")
         self.playback_label.configure(text=f"Recorded playback · {entry.window_end_s:.1f} s · {self.replay_index}/{len(frame)} windows")
@@ -520,7 +502,6 @@ class MainWindow(tk.Tk):
         self.play_button.configure(text="Play recording")
         self.playback_label.configure(text=IDLE_PLAYBACK)
 
-    # ---- export -------------------------------------------------------------
     def _export_predictions(self):
         if self.result is None:
             return
@@ -537,9 +518,8 @@ class MainWindow(tk.Tk):
             self.status.set(f"Export failed: {error}")
 
     def _save_chart(self):
-        canvases = (self.signal_canvas, self.spectrum_canvas, self.timeline_canvas, None, None)
-        canvas = canvases[self.tabs.index("current")]
-        if self.result is None or canvas is None:
+        canvas = self.signal_canvas
+        if self.result is None or self.tabs.index("current") != 0:
             return
         path = filedialog.asksaveasfilename(title="Save visible chart", initialdir=self.output_dir, initialfile="prediction_chart.png", defaultextension=".png", filetypes=[("PNG", "*.png")])
         if path:

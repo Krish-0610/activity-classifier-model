@@ -165,12 +165,10 @@ Raw-data filtering and a raw-trained model are not implemented in this GUI updat
 The prediction workspace provides:
 
 - **Signals:** four color-coded muscle channels in mV. Each channel has an independent amplitude scale; display reduction preserves local extrema without changing inference samples.
-- **Spectrum:** Welch power density in mV²/Hz at the model's input rate.
-- **Activity timeline:** per-window confidence, rejection threshold, accepted/low-confidence decisions, and a separately labelled smoothed estimate.
 - **Window results:** timestamps, decisions, confidence percentages, smoothed estimates, and acceptance flags for this input only.
 - **Class probabilities:** zero-based percentage bars, averaged over the recording or updated to the current window during playback.
 
-The recording result averages window probabilities and may hide changing activities; use the timeline for mixed recordings. Confidence is not measured accuracy on a fresh session.
+The recording result averages window probabilities and may hide changing activities; use the window results table for mixed recordings. Confidence is not measured accuracy on a fresh session.
 
 ## Replay
 
@@ -180,7 +178,7 @@ python -m emg_activitynet.replay data/P002/emg_P002_trial3_walking_filtered.csv 
 
 This writes rolling probabilities/predictions to `artifacts_v1/replay_predictions.csv` and recording aggregation to `artifacts_v1/replay_summary.json`.
 
-After prediction in the GUI, playback is optional: use **Play recording**, pause/resume, **Show full recording**, and 0.5×/1×/2×/maximum speed. Signals show a rolling ten-second view; probabilities, timelines, and table rows update as windows are revealed. This is prerecorded playback, not live sensor acquisition. The complete recording result stays visible in its separate card. **Export predictions** saves the complete predictions CSV and summary JSON. **Save chart** exports the active signal, spectrum, or timeline plot to PNG.
+After prediction in the GUI, playback is optional: use **Play recording**, pause/resume, **Show full recording**, and 0.5×/1×/2×/maximum speed. Signals show a rolling ten-second view; probabilities and table rows update as windows are revealed. This is prerecorded playback, not live sensor acquisition. The complete recording result stays visible in its separate card. **Export predictions** saves the complete predictions CSV and summary JSON. **Save chart** exports the signal plot to PNG.
 
 `low_confidence/unknown` means a known-class prediction fell below the out-of-fold fifth-percentile confidence threshold. It does not validate recognition of genuinely unseen activities.
 
