@@ -23,7 +23,7 @@ class Recording:
     trial_no: int
     sample_rate_hz: float
     times_s: np.ndarray
-    samples: np.ndarray  # (samples, channels)
+    samples: np.ndarray
     edge_rows_removed: int = 0
     source_sample_rate_hz: float | None = None
     timing_reversals: int = 0
@@ -35,7 +35,7 @@ class Recording:
 class WindowSet:
     """Fixed-duration windows together with provenance needed for grouped splits."""
 
-    samples: np.ndarray  # (windows, channels, time)
+    samples: np.ndarray
     start_times_s: np.ndarray
     labels: np.ndarray
     trials: np.ndarray
@@ -117,8 +117,6 @@ def _load_recording(path, *, prediction=False, sample_rate_hz=None):
         )
     for column in MUSCLE_COLUMNS:
         frame[column] = pd.to_numeric(frame[column], errors="raise")
-    # Wide recordings contain a few channel-edge NaNs. Keeping only complete rows
-    # gives every feature/model exactly the same four-channel time grid.
     aligned = frame.dropna(subset=required).copy()
     if len(aligned) < 3:
         raise ValueError(f"{path.name} has too few complete, timestamped samples")
@@ -155,9 +153,6 @@ def _load_recording(path, *, prediction=False, sample_rate_hz=None):
         exercise=metadata["exercise"],
         trial_no=trial_no,
         sample_rate_hz=sample_rate_hz,
-        # Local timestamps reflect packet arrival and can overlap/reverse at
-        # packet boundaries in P002. Preserve acquisition row order; sorting by
-        # these timestamps would scramble the measured waveform.
         times_s=np.arange(len(samples), dtype=np.float64) / sample_rate_hz,
         samples=samples,
         edge_rows_removed=len(frame) - len(aligned) - interior_rows_removed,
