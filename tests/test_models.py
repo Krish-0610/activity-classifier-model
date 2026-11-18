@@ -28,7 +28,6 @@ class ModelArtifactTests(unittest.TestCase):
             n_classes=2,
         )
         buffer = io.BytesIO()
-        # Earlier artifacts store this module path in their pickle payload.
         with patch.object(CNNBundle, "__module__", "emg_activitynet.models"):
             joblib.dump({"cnn_bundle": bundle}, buffer)
         buffer.seek(0)

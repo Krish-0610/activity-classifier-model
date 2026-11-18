@@ -2,7 +2,6 @@
 
 import numpy as np
 from matplotlib.ticker import PercentFormatter
-from scipy.signal import welch
 
 CHANNEL_COLORS = ("#5765db", "#078b8d", "#cb8512", "#c04b83")
 
@@ -109,90 +108,4 @@ class PlotMethods:
                 fontsize=9,
                 color="white" if value > 85 else "#52617c",
             )
-        self.draw_idle()
-
-    def plot_spectrum(self, recording):
-        axis = self.reset_axes()[0]
-        frequencies, power = welch(
-            recording.samples,
-            fs=recording.sample_rate_hz,
-            nperseg=min(2048, len(recording.samples)),
-            axis=0,
-        )
-        if not np.any(power > 0):
-            self.show_placeholder("No varying signal: spectral power is zero.")
-            return
-        for channel in range(4):
-            positive = power[:, channel] > 0
-            axis.semilogy(
-                frequencies[positive],
-                power[positive, channel],
-                color=CHANNEL_COLORS[channel],
-                linewidth=1.2,
-                label=f"M{channel + 1}",
-            )
-        axis.set_xlim(0, recording.sample_rate_hz / 2)
-        axis.set_xlabel("Frequency (Hz)", fontsize=10)
-        axis.set_ylabel("Power density (mV² / Hz)", fontsize=10)
-        axis.legend(loc="upper right", ncol=4, frameon=False, fontsize=9)
-        self.draw_idle()
-
-    def plot_timeline(self, frame, classes, threshold):
-        confidence, activity = self.reset_axes(2, [1, 2])
-        confidence.plot(
-            frame.window_end_s,
-            frame.confidence * 100,
-            color="#5765db",
-            linewidth=1.4,
-            marker="o" if len(frame) == 1 else None,
-            markersize=4,
-        )
-        confidence.axhline(
-            threshold * 100,
-            color="#a57019",
-            linestyle="--",
-            linewidth=1,
-            label="Rejection threshold",
-        )
-        confidence.set_ylim(0, 105)
-        confidence.set_ylabel("Confidence (%)", fontsize=10)
-        confidence.legend(loc="lower right", frameon=False, fontsize=9)
-        mapping = {name: index for index, name in enumerate(classes)}
-        mapping["low_confidence/unknown"] = len(mapping)
-        for column, color, style, text in (
-            ("predicted_activity", "#5765db", "-", "Window decision"),
-            ("smoothed_activity", "#087e7b", "--", "Smoothed estimate"),
-        ):
-            activity.step(
-                frame.window_end_s,
-                [mapping[name] for name in frame[column]],
-                where="post",
-                color=color,
-                linestyle=style,
-                linewidth=1.25,
-                marker="o" if len(frame) == 1 else None,
-                markersize=4,
-                label=text,
-            )
-        activity.set_yticks(
-            list(mapping.values()),
-            [
-                name.replace("_", " ").title()
-                if name != "low_confidence/unknown"
-                else "Low confidence"
-                for name in mapping
-            ],
-        )
-        activity.set_ylim(-0.5, len(mapping) - 0.5)
-        activity.set_xlabel("Window end (seconds)", fontsize=10)
-        activity.legend(
-            loc="lower left",
-            bbox_to_anchor=(0, 1.01),
-            ncol=2,
-            frameon=False,
-            fontsize=8,
-        )
-        if len(frame) > 1:
-            for axis in (confidence, activity):
-                axis.set_xlim(frame.window_end_s.iloc[0], frame.window_end_s.iloc[-1])
         self.draw_idle()

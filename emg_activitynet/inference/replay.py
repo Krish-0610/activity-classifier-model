@@ -87,7 +87,7 @@ def predict_recording(
 
         torch.set_num_threads(int(artifact.get("config", {}).get("cpu_threads", 2)))
     except ImportError:
-        pass  # tree-only artifacts do not need torch
+        pass
     if cancel_token:
         cancel_token.check()
     recording = resample_recording(

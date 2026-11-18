@@ -141,9 +141,6 @@ class PreparedData:
     fingerprint: str
 
 
-# ---- identity and resume ------------------------------------------------------
-
-
 def fingerprint(recordings):
     digest = hashlib.sha256()
     for recording in sorted(recordings, key=lambda r: r.path.name):
@@ -178,9 +175,6 @@ def checkpoint_keys(config, dataset_hash):
             ).hexdigest()
         )
     return keys
-
-
-# ---- stage 1: data --------------------------------------------------------------
 
 
 def prepare_data(config) -> PreparedData:
@@ -260,9 +254,6 @@ def _fit_tree_cancellable(x, y, parameters, seed, token):
     return model
 
 
-# ---- stage 2: one outer fold --------------------------------------------------
-
-
 def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
     """Train every selected model with trial `held_out` reserved for scoring.
 
@@ -298,7 +289,6 @@ def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
         "configuration": {},
     }
 
-    # Fixed baselines: no tuning, trained once on the outer training trials.
     if "feature_random_forest" in config.models:
         baseline = make_random_forest(config.seeds[0] + held_out, config.rf_trees)
         baseline.fit(base_features[outer_train], y[outer_train])
@@ -323,7 +313,6 @@ def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
         ).tolist()
         fold["histories"]["cnn"] = bundle.history
 
-    # Enhanced ML: grid-search ExtraTrees on inner splits, refit on outer train.
     inner_ml = []
     if "enhanced_extra_trees" in config.models:
         scores, candidates = [], []
@@ -349,7 +338,6 @@ def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
         )
         outer_ml = tree.predict_proba(features[outer_test])
 
-    # Temporal DL: early-stop on inner splits, median epochs for the outer refit.
     inner_dl, best_epochs = [], []
     if "temporal_feature_net" in config.models:
         for itr, iv, validation_trial in inner_splits:
@@ -398,7 +386,6 @@ def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
             )
         outer_dl = np.mean(outer_dl_parts, axis=0)
 
-    # Calibration and blend weight come from inner predictions only.
     inner_labels = np.concatenate([y[iv] for _, iv, _ in inner_splits])
     calibrated_ml = calibrated_dl = None
     if inner_ml:
@@ -412,7 +399,6 @@ def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
         calibrated_dl = temperature_scale(np.vstack(inner_dl), temp)
         fold["probabilities"]["temporal_feature_net"] = temperature_scale(outer_dl, temp).tolist()
     if "hybrid_ensemble" in config.models:
-        # Ties favor ML, appropriate to this small dataset.
         weights = np.arange(1.0, -0.01, -0.1)
         blend_scores = [
             metrics(inner_labels, w * calibrated_ml + (1 - w) * calibrated_dl, classes)["macro_f1"]
@@ -425,9 +411,6 @@ def _train_fold(config, data, features, held_out, grid, seeds, token, emit):
             + (1 - weight) * np.asarray(fold["probabilities"]["temporal_feature_net"])
         ).tolist()
     return fold
-
-
-# ---- stage 3: aggregate folds -------------------------------------------------
 
 
 def _summarize_models(config, data, folds):
@@ -459,9 +442,6 @@ def _summarize_models(config, data, folds):
         }
         oof[name] = probabilities
     return models, oof
-
-
-# ---- stage 4: deployment model --------------------------------------------------
 
 
 def _fit_deployment(artifact, config, data, features, folds, seeds, token, emit):
@@ -522,9 +502,6 @@ def _dependency_versions():
     }
 
 
-# ---- stage 5: report ------------------------------------------------------------
-
-
 def _build_report(config, run_key, data, models, selected, baselines, passed, artifact, artifact_path, folds, importance, elapsed_s):
     score = models[selected]["overall"]["macro_f1"]
     return {
@@ -581,9 +558,6 @@ def _build_report(config, run_key, data, models, selected, baselines, passed, ar
     }
 
 
-# ---- orchestration --------------------------------------------------------------
-
-
 def run_experiment(
     config: ExperimentConfig, progress_callback=None, cancel_token=None
 ) -> ExperimentResult:
@@ -600,7 +574,6 @@ def run_experiment(
     torch.set_num_threads(config.cpu_threads)
     seeds = config.seeds if config.profile == "submission" else config.seeds[:1]
 
-    # 1. Data, identity, and resume state.
     emit("Validating recordings and preparing windows", percent=0)
     data = prepare_data(config)
     output = Path(config.output_dir)
@@ -619,7 +592,6 @@ def run_experiment(
     features = _extract_features(data.windows.samples, config.target_sample_rate_hz, token)
     emit(f"Dataset ready: {len(data.recordings)} recordings, {len(data.labels)} windows", percent=5)
 
-    # 2. One outer fold per held-out trial, checkpointed as each completes.
     grid = _tree_grid(config)
     for outer_index, held_out in enumerate(data.trials):
         if any(fold["held_out_trial"] == held_out for fold in checkpoint["folds"]):
@@ -642,7 +614,6 @@ def run_experiment(
         )
     folds = sorted(checkpoint["folds"], key=lambda f: f["held_out_trial"])
 
-    # 3. Aggregate out-of-fold scores and pick the best non-baseline candidate.
     models, oof = _summarize_models(config, data, folds)
     candidates = [name for name in config.models if name not in BASELINES]
     selected = max(candidates or list(config.models), key=lambda name: models[name]["overall"]["macro_f1"])
@@ -656,7 +627,6 @@ def run_experiment(
     )
     emit(f"Selected {selected}, macro-F1 {score:.3f}; fitting deployment artifact", percent=92)
 
-    # 4. Deployment artifact fitted on every recording.
     artifact = {
         "format_version": 2,
         "project_version": "1.0.0",
@@ -687,7 +657,6 @@ def run_experiment(
         artifact, artifact_path, folds, importance, time.monotonic() - start,
     )
 
-    # 5. Publish atomically; a cancel before this point leaves previous outputs intact.
     token.check()
     atomic_joblib(artifact_path, artifact)
     atomic_json(output / "metrics.json", report)
