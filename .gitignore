@@ -1,7 +1,8 @@
 /data
 /artifacts
-/artifacts_v1
-/artifacts_v2
+/artifacts_P002
+/artifacts_P003
+/artifacts_P004
 __pycache__/
 .pytest_cache/
 .ruff_cache/
