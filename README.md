@@ -10,7 +10,6 @@ The v1 benchmark used 27 recordings from participant P002: nine activities × th
 emg_activitynet/
     common.py          # CancelToken and crash-safe atomic file writes
     paths.py           # Repository root shared by GUI defaults and resume paths
-    cross_patient.py   # Participant constants, coverage check, windows, and splits shared by the v2 scripts
     data/              # CSV loading, validation, resampling, windows, and features
     models/            # Classifiers, CNNBundle, calibration, and artifact validation
     training/          # ExperimentConfig, the five-stage nested experiment, and its CLI
@@ -20,8 +19,6 @@ emg_activitynet/
     gui.py             # python -m emg_activitynet.gui
     train.py           # python -m emg_activitynet.train
     replay.py          # python -m emg_activitynet.replay
-    train_v2.py        # Cross-participant logistic experiment
-    train_v1_transfer.py  # Cross-participant refit of the v1 hybrid
 notebooks/         # Signal exploration and saved-results analysis
 tests/             # Data, model, experiment, inference, account, and GUI checks
 data/              # Local dataset (ignored by Git)
@@ -126,21 +123,17 @@ Explicit flags override JSON settings. `--models` can select candidates; the ens
 
 Evaluation outputs remain inspectable through the Python reporting modules and notebooks, not GUI pages. Existing format-version-1 Random Forest and CNN artifacts remain readable. Model files use joblib/pickle and should come from trusted sources.
 
-## Retrain the v1 hybrid on P002 and P003
+## Retrain the v1 hybrid on P002 and P003 (script removed)
 
-```powershell
-python -m emg_activitynet.train_v1_transfer --data-dir data --template-model artifacts_v1/emg_activitynet_model.joblib --output-dir artifacts_v1/p002_p003_transfer
-```
+The `train_v1_transfer` script was removed from the package; the results below are retained for reference and the artifacts remain under `artifacts_v1/p002_p003_transfer/`.
 
-This preserves the original v1 benchmark artifact. It fits the same 1,000-tree ExtraTrees and three-seed temporal network architecture on P002 and P003, using the saved v1 training settings. P004 trial 1 selects probability temperatures and the hybrid blend weight; trials 2 and 3 are evaluated separately. The output includes a compatible model, branch-level validation/test metrics, and window predictions. The `calf_raises` label in P003/P004 is mapped to `calf_raise`. Because P004 participates in calibration and all its trials are from one day, this is a patient-adapted same-day evaluation, not a test of untouched-patient generalization.
+This preserved the original v1 benchmark artifact. It fits the same 1,000-tree ExtraTrees and three-seed temporal network architecture on P002 and P003, using the saved v1 training settings. P004 trial 1 selects probability temperatures and the hybrid blend weight; trials 2 and 3 are evaluated separately. The output includes a compatible model, branch-level validation/test metrics, and window predictions. The `calf_raises` label in P003/P004 is mapped to `calf_raise`. Because P004 participates in calibration and all its trials are from one day, this is a patient-adapted same-day evaluation, not a test of untouched-patient generalization.
 
 The completed transfer run chose a 0.5 tree blend weight. On P004 trial 1, the hybrid scored **0.484 window macro-F1 and 6/9 correct recordings**. On trials 2–3, it scored **0.409 and 10/18**. Its ExtraTrees branch scored 0.385 and 10/18 on the test split; its temporal branch scored 0.355 and 8/18. The original P002-only v1 model scored 0.281 and 8/18 on the same recordings. The retained v2 logistic pilot scored 0.436 and 11/18. The transfer model is saved separately under `artifacts_v1/p002_p003_transfer/`.
 
-## V2 cross-person pilot (filtered data)
+## V2 cross-person pilot (filtered data, script removed)
 
-```powershell
-python -m emg_activitynet.train_v2 --data-dir data --baseline-dir artifacts_v2 --output-dir artifacts_v2/accuracy_experiment
-```
+The `train_v2` script was removed from the package; the results below are retained for reference and the artifacts remain under `artifacts_v2/`.
 
 The initial v2 pilot trained on P002/P003, selected a model using P004 trial 1, and evaluated on P004 trials 2–3. Its selected logistic regression scored 0.502 validation macro-F1, 0.436 test macro-F1, and 11/18 correct test recordings. The retained pilot artifact and report are in `artifacts_v2/`.
 

@@ -25,7 +25,6 @@ class Recording:
     times_s: np.ndarray
     samples: np.ndarray
     edge_rows_removed: int = 0
-    source_sample_rate_hz: float | None = None
     timing_reversals: int = 0
     timing_duplicates: int = 0
     interior_rows_removed: int = 0
@@ -156,7 +155,6 @@ def _load_recording(path, *, prediction=False, sample_rate_hz=None):
         times_s=np.arange(len(samples), dtype=np.float64) / sample_rate_hz,
         samples=samples,
         edge_rows_removed=len(frame) - len(aligned) - interior_rows_removed,
-        source_sample_rate_hz=sample_rate_hz,
         timing_reversals=int(np.sum(deltas < 0)),
         timing_duplicates=int(np.sum(deltas == 0)),
         interior_rows_removed=interior_rows_removed,

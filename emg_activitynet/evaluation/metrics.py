@@ -103,23 +103,6 @@ def recording_metrics(y, p, ids, classes):
     }
 
 
-def recording_report(y, probabilities, ids, classes):
-    """recording_metrics plus a recording-level confusion matrix and error list."""
-    from sklearn.metrics import confusion_matrix
-
-    result = recording_metrics(y, probabilities, ids, classes)
-    rows = result["recordings"]
-    result["confusion_matrix"] = confusion_matrix(
-        [classes.index(row["actual"]) for row in rows],
-        [classes.index(row["predicted"]) for row in rows],
-        labels=np.arange(len(classes)),
-    ).tolist()
-    result["errors"] = [row for row in rows if not row["correct"]]
-    result["correct_count"] = int(sum(row["correct"] for row in rows))
-    result["count"] = len(rows)
-    return result
-
-
 def rejection_threshold(probabilities, labels):
     """Fifth percentile of confidence among correct predictions."""
     confidence = probabilities.max(1)
