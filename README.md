@@ -1,52 +1,60 @@
-# EMG-ActivityNet v1
+# EMG-ActivityNet
 
-A Python/Tkinter submission project for activity recognition from four filtered EMG channels. The desktop GUI is now a prediction-only workspace: select a recording, predict its activity, and explore the signal and model outputs. It runs on CPU. Existing training and evaluation modules remain available from Python/CLI, but their GUI controls have been removed; future training and raw-data filtering are deferred.
+A Python/Tkinter project for lower-limb activity recognition from four filtered EMG channels. The desktop GUI is a prediction-only workspace: sign in, select a filtered recording and a saved model, predict its activity, and explore the signals, window decisions, and class probabilities. All training and inference run on CPU. Training and evaluation remain available through Python and the CLI; raw-EMG filtering and cross-participant generalization models are not implemented in this codebase.
 
-The v1 benchmark used 27 recordings from participant P002: nine activities × three trials. The local `data/` folder now has matching P002, P003, and P004 subfolders (81 wide filtered recordings in total), along with raw and long-format companions. Classes are discovered from metadata rather than hardcoded in the application.
+The local `data/` folder contains recordings for participants `P002`, `P003`, and `P004` (27 wide filtered recordings per participant—nine activities × three trials—alongside raw and long-format companions, 81 wide filtered files in total). Activity classes are discovered dynamically from each recording's `# exercise=...` metadata header rather than hardcoded (`P002` uses `calf_raise`; `P003` and `P004` use `calf_raises`).
 
 ## Project layout
 
 ```text
 emg_activitynet/
-    common.py          # CancelToken and crash-safe atomic file writes
-    paths.py           # Repository root shared by GUI defaults and resume paths
-    cross_patient.py   # Participant constants, coverage check, windows, and splits shared by the v2 scripts
-    data/              # CSV loading, validation, resampling, windows, and features
-    models/            # Classifiers, CNNBundle, calibration, and artifact validation
-    training/          # ExperimentConfig, the five-stage nested experiment, and its CLI
-    inference/         # Recording prediction and CSV replay
-    evaluation/        # Metrics shared by every experiment; report export and charts
-    ui/                # Tkinter application, user accounts, and chart drawing
-    gui.py             # python -m emg_activitynet.gui
-    train.py           # python -m emg_activitynet.train
-    replay.py          # python -m emg_activitynet.replay
-    train_v2.py        # Cross-participant logistic experiment
-    train_v1_transfer.py  # Cross-participant refit of the v1 hybrid
-notebooks/         # Signal exploration and saved-results analysis
-tests/             # Data, model, experiment, inference, account, and GUI checks
-data/              # Local dataset (ignored by Git)
-artifacts_v1/      # Generated models, metrics, and reports (ignored by Git)
+    common.py              # CancelToken, ExperimentCancelled, and atomic JSON/joblib writes
+    paths.py               # Repository root shared by CLI/GUI defaults and resume paths
+    data/
+        recordings.py      # CSV discovery, metadata parsing, timestamp audit, resampling, windowing
+        features.py        # 40 baseline features and 156 enhanced time/frequency/cross-channel features
+    models/
+        classifiers.py     # RandomForest, ExtraTrees, baseline CNN, TemporalNet, CNNBundle, temperature scaling
+        artifacts.py       # Trusted joblib artifact loading and contract validation (format v1 and v2)
+    training/
+        experiment.py      # ExperimentConfig and 5-stage nested leave-one-trial-out experiment
+        cli.py             # CLI parser and runner for python -m emg_activitynet.train
+    inference/
+        replay.py          # Recording prediction, raw-input guard, causal smoothing, and CLI replay
+    evaluation/
+        metrics.py         # Accuracy, macro-F1, ECE/NLL calibration, causal EMA, recording voting, rejection threshold
+        reporting.py       # Markdown/CSV tables and Matplotlib PNG export
+    ui/
+        application.py     # Tkinter prediction studio (LoginDialog, MainWindow, playback, exports)
+        accounts.py        # Local SQLite user accounts (salted scrypt hashes) and prediction history
+        plotting.py        # Extrema-preserving signal downsampling and Matplotlib canvas helpers
+    gui.py                 # Entry wrapper for python -m emg_activitynet.gui
+    train.py               # Entry wrapper for python -m emg_activitynet.train
+    replay.py              # Entry wrapper for python -m emg_activitynet.replay
+launch_gui.py              # Root script to launch the desktop GUI directly
+notebooks/
+    plot_emg_signals.ipynb # P002 raw/filtered/long signal exploration and spectral analysis
+    results_report.ipynb   # Saved metrics.json and confusion-matrix inspection
+tests/
+    test_accounts.py       # User registration, authentication, and isolated history checks
+    test_data_pipeline.py  # Metadata parsing, window provenance, 40/156 feature schema checks
+    test_experiment.py     # Leakage boundaries, resampling consistency, resume, cancel, acceptance gate
+    test_gui.py            # End-to-end Tkinter prediction, history, and playback tests
+    test_models.py         # CNNBundle legacy path compatibility, RF/ExtraTrees/CNN checks
+    test_replay.py         # Deterministic confidence-threshold rejection contract
+data/                      # Local EMG datasets (ignored by Git)
+artifacts_P002/            # Saved P002 submission run outputs (ignored by Git)
+artifacts_P003/            # Saved P003 submission run outputs (ignored by Git)
+artifacts_P004/            # Saved P004 submission run outputs (ignored by Git)
 ```
 
-Run the commands below from the repository root. The launch modules delegate to
-the organized packages, so existing commands and `launch_gui.py` still work.
-Use the implementation modules for Python imports, such as
-`emg_activitynet.training.experiment`, `emg_activitynet.data.features`, and
-`emg_activitynet.models.artifacts`. The `emg_activitynet.data` and
-`emg_activitynet.models` package exports preserve recording/model imports,
-including the `CNNBundle` path used by existing saved models.
+Run commands from the repository root. The top-level wrappers (`emg_activitynet.gui`, `emg_activitynet.train`, `emg_activitynet.replay`, and [launch_gui.py](launch_gui.py)) preserve the CLI/launch entry points, while `emg_activitynet.data` and `emg_activitynet.models` re-export core symbols (including the `CNNBundle` import path used by saved joblib artifacts).
 
-Open [signal exploration](notebooks/plot_emg_signals.ipynb) or
-[results analysis](notebooks/results_report.ipynb) with the notebook kernel started
-in the repository root or `notebooks/`. Both notebooks locate the repository's
-data and artifacts independently of those two working directories. Results
-analysis reads `artifacts_v1/metrics.json`; change its `ARTIFACT_DIR` to inspect
-a quick preview or another output directory. The original design is in
-[docs/plan.md](docs/plan.md).
+The notebooks ([plot_emg_signals.ipynb](notebooks/plot_emg_signals.ipynb) and [results_report.ipynb](notebooks/results_report.ipynb)) locate the repository root whether started from the root directory or `notebooks/`. By default, `results_report.ipynb` reads `artifacts_v1/metrics.json`; update its `ARTIFACT_DIR` variable (for example to `artifacts_P002`, `artifacts_P003`, or `artifacts_P004`) to inspect a specific run.
 
 ## Setup and launch
 
-Use Python 3.11–3.13 on Windows. From the repository folder:
+Use Python 3.11–3.13. From the repository root on Windows PowerShell:
 
 ```powershell
 python -m venv .venv
@@ -54,133 +62,120 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m emg_activitynet.gui
 ```
 
-To reproduce the saved benchmark environment exactly, install CPU PyTorch and use the version lock:
+To reproduce the exact dependency versions recorded for the saved benchmark runs, install CPU PyTorch and the lock file:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu
 .\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
 ```
 
-If dependencies are already installed, launch with `python -m emg_activitynet.gui` or run `launch_gui.py`. The launch module uses package imports, so run it with `python -m`, or use the root `launch_gui.py` when running from an editor. The GUI is built with Tkinter, which ships with Python; chart drawing lives in `emg_activitynet/ui/plotting.py`.
+If dependencies are already installed, launch with `python -m emg_activitynet.gui` or `python launch_gui.py`. Tkinter ships with standard Python installations; Matplotlib embeds charts via [plotting.py](emg_activitynet/ui/plotting.py).
 
-The window asks you to sign in first. Accounts live in a local SQLite file, `users.sqlite3` in the repository root (ignored by Git), with salted scrypt password hashes; use **Create account** on the sign-in dialog the first time. Each completed prediction is recorded for the signed-in user and listed under the **My history** tab; double-click a row to reload that recording and model. The store is `emg_activitynet/ui/accounts.py`.
+On startup, the GUI prompts you to sign in or click **Create account**. Accounts and per-user prediction histories are stored locally in `users.sqlite3` at the repository root (ignored by Git) using salted `scrypt` password hashes (`emg_activitynet/ui/accounts.py`). Completed predictions are logged under the **My history** tab; double-clicking a history row reloads that recording path and model path.
 
-The GUI defaults to the repository's `data` and `artifacts_v1` directories even when launched from another working directory. It does not scan or display the dataset on startup. Choose only the recording you want to predict. Signal plots and class probabilities sit side by side.
+The GUI defaults its file dialogs to `data/` and `artifacts_v1/` (with default model path `artifacts_v1/emg_activitynet_model.joblib`) regardless of working directory. If you trained into a participant-specific folder such as `artifacts_P002/`, click **Choose model…** to select `artifacts_P002/emg_activitynet_model.joblib`.
 
 ## Model pipeline
 
-1. Read exercise/trial metadata; align complete four-channel rows and audit acquisition timestamps.
-2. Normalize sampling to 1,000 Hz using polyphase resampling when required.
-3. Create one-second windows with a 0.5-second hop, retaining recording and trial provenance.
-4. Run nested leave-one-trial-out evaluation. The outer trial is reserved for reporting; remaining trials supply inner tuning/validation.
-5. Compare the original 40-feature Random Forest and compact CNN against enhanced ExtraTrees, a dual-branch temporal network, and their calibrated probability blend.
-6. Select the highest outer-CV macro-F1 candidate and retrain its deployment configuration on all recordings.
+1. **Load & audit:** `discover_filtered_files()` selects only `*_filtered.csv` wide files (excluding `*_long_filtered.csv` and `*_raw.csv`). `load_recording()` parses `# exercise=...` and `# trial_no=...` headers, aligns complete four-channel rows, and audits acquisition timestamps.
+2. **Resample:** `resample_recording()` normalizes signals to `1,000 Hz` via `scipy.signal.resample_poly`.
+3. **Window:** `make_windows()` builds 1.0-second windows with a 0.5-second hop (`(n_windows, 4, 1000)`), preserving trial and recording provenance.
+4. **Nested leave-one-trial-out CV:** Each outer fold holds out one trial completely for reporting; inner trials exclusively handle hyperparameter search, early stopping, temperature calibration, and ensemble blending.
+5. **Candidate comparison & selection:** Evaluates two baselines (`feature_random_forest`, `cnn`) and three enhanced models (`enhanced_extra_trees`, `temporal_feature_net`, `hybrid_ensemble`), selects the non-baseline candidate with the highest overall outer-CV macro-F1, and refits its deployment configuration on all recordings.
 
-**Enhanced ML:** 156 time/frequency/cross-channel features including RMS, MAV, waveform length, slope-sign changes, Hjorth parameters, spectral entropy, spectral bands, percentiles, channel correlations, and log-RMS ratios. ExtraTrees searches feature fraction, leaf size, and tree count on inner trials.
+Model families:
 
-**Enhanced DL:** a strided four-channel signal branch with residual temporal convolutions at dilations 1/2/4, channel attention, and average/max pooling; a dense branch for standardized engineered features; and a shared classifier. Training uses AdamW, class weights, label smoothing, dropout, amplitude/noise/shift/mask augmentation, and inner-trial early stopping. Submission probabilities average seeds 42, 43, and 44. Scalers see only training recordings.
+- **`feature_random_forest` (baseline):** `StandardScaler` + `RandomForestClassifier` (300 trees, `class_weight="balanced_subsample"`) over 40 base features (10 per channel: RMS, MAV, variance, waveform length, zero crossings, peak-to-peak, total power, mean/median/dominant frequency).
+- **`cnn` (baseline):** Compact 1D CNN (`Conv1d(4→32)` + `Conv1d(32→64)` + adaptive average pooling + dropout `0.25`) trained with Adam for 15 epochs (batch size 64).
+- **`enhanced_extra_trees`:** `ExtraTreesClassifier` (`class_weight="balanced"`) over 156 features (the 40 base features plus 26 distributional/derivative/Hjorth/spectral-entropy/spectral-band/percentile features per channel, 6 pairwise channel correlations, and 6 pairwise log-RMS ratios). Inner trials search `max_features ∈ {0.8, 0.5, 1.0}`, `min_samples_leaf ∈ {1, 2}`, and `n_estimators ∈ {700, 1000}` (single configuration in `quick` profile).
+- **`temporal_feature_net`:** Dual-branch PyTorch network combining a strided `Conv1d(4→32, stride=4)` + three dilated residual blocks (`dilation=1, 2, 4`) with channel attention and avg/max pooling against a 156-feature dense branch (`156→64→32`). Trained with AdamW, class-weighted cross-entropy (`label_smoothing=0.05`), gradient clipping (`5.0`), training-batch augmentation (amplitude jitter, Gaussian noise, bounded time shift, short zero-masking), and inner-trial early stopping (`patience=10`, max 80 epochs). Predictions average seeds `42, 43, 44` (`submission` profile); input and feature scalers are fit on training splits only.
+- **`hybrid_ensemble`:** Fits scalar temperature calibration (`[0.25, 4.0]`) on inner-trial predictions for `enhanced_extra_trees` and `temporal_feature_net`, then searches blend weight `w ∈ {1.0, 0.9, ..., 0.0}` (`w * ml + (1 - w) * dl`, ties favoring ML) on inner-trial macro-F1. Deployment uses the modal ExtraTrees config and median inner-derived epochs, temperatures, and blend weight across outer folds.
 
-**Ensemble:** temperature calibration and a 0.0–1.0 ML blend weight are chosen using inner predictions. Outer labels never select weights or epochs. Ties favor ML. Deployment uses the modal tree configuration and median inner-derived epochs/calibration/weight across outer folds.
-
-Primary metrics use unsmoothed, non-rejected windows. Recording aggregation and causal EMA smoothing are separate outputs. The acceptance gate requires macro-F1 ≥ 0.80 and improvement over both freshly evaluated baselines. Quick previews are labeled separately.
+Primary metrics use unsmoothed, non-rejected windows. Recording-level probability averaging and causal exponential moving average smoothing (`alpha=0.5`) are computed separately. The acceptance gate passes when `profile == "submission"`, selected macro-F1 ≥ 0.80, and the selected model outperforms both freshly evaluated baselines.
 
 ### Acquisition timing assumption
 
-The P002 files contain packet-local timestamps that overlap or reverse at boundaries, and some incomplete rows inside recordings. Sorting these timestamps would scramble signal order. The loader preserves acquisition row order, keeps complete aligned rows, derives frequency from the median positive timestamp interval, and constructs a uniform sample clock. Removed rows and timestamp reversals/duplicates are exposed in validation and metrics. CSV replay time therefore approximates acquisition time after alignment.
+The recorded CSVs contain packet-local `datetime_local` timestamps that can duplicate or step backward at packet boundaries, as well as partial rows where not all four channels are populated. Sorting by timestamp would scramble signal order. Instead, `load_recording()` preserves acquisition row order, drops incomplete rows, derives the sampling rate from the median positive timestamp delta, and builds a uniform sample clock while recording `edge_rows_removed`, `interior_rows_removed`, `timing_reversals`, and `timing_duplicates` in validation metrics.
 
-Malformed timestamps, nonnumeric/infinite values, mostly incomplete signals, duplicate activity/trial recordings, and missing class/trial coverage produce actionable errors. Nested evaluation needs at least two activities and three trials, with every activity represented in every trial.
+Nested evaluation requires at least two activities and three trials, with every activity present in every trial and no duplicate `(exercise, trial_no)` pairs or identical signals.
 
 ## Train from the CLI
 
-```powershell
-python -m emg_activitynet.train --data-dir data/P002 --output-dir artifacts_v1
-```
-
-Submission defaults: 300 RF trees, 700/1,000 ExtraTrees search, up to 80 temporal epochs with patience 10, 15 baseline CNN epochs, batch size 32, three DL seeds, and two CPU threads. The measured development run took approximately 32 minutes; CPU speed affects runtime. Progress is printed during training. Completed outer folds are checkpointed and reused when settings and data match; `--no-resume` starts fresh. Training is CLI-only; it is not part of the current prediction GUI.
-
-For a small development run:
+`discover_filtered_files()` scans the target `--data-dir` non-recursively, so point `--data-dir` at a participant directory containing `*_filtered.csv` files (for example `data/P002`):
 
 ```powershell
-python -m emg_activitynet.train --profile quick
+python -m emg_activitynet.train --data-dir data/P002 --output-dir artifacts_P002
 ```
 
-Quick outputs go to `artifacts_v1/preview` by default. They use one DL seed, eight maximum epochs, smaller forests, and a reduced tree search. They are not the submission benchmark.
+Default `submission` settings (`ExperimentConfig`): 300 RF trees, ExtraTrees search over 700/1,000 trees, up to 80 temporal epochs (patience 10), 15 baseline CNN epochs, batch size 32, seeds `(42, 43, 44)`, and 2 CPU threads. Completed outer folds are checkpointed to `checkpoint.json` and automatically resumed when data fingerprint and settings match; pass `--no-resume` to start fresh.
 
-Pass an `ExperimentConfig` JSON to the CLI:
+For a fast smoke run (1 seed, 8 temporal epochs, 2 baseline CNN epochs, 100 RF/ExtraTrees, output defaulting to `artifacts_v1/preview`):
 
 ```powershell
-python -m emg_activitynet.train --config artifacts_v1/experiment_config.json --json-progress
+python -m emg_activitynet.train --data-dir data/P002 --profile quick
 ```
 
-Explicit flags override JSON settings. `--models` can select candidates; the ensemble requires enhanced ML and temporal DL. A full acceptance comparison requires both baselines. `--seed` sets a consecutive three-seed sequence, or specify `--seeds` explicitly.
-
-## Outputs and evaluation
-
-`artifacts_v1` contains:
-
-- `emg_activitynet_model.joblib`: format-version-2 deployment model, preprocessing, ordered class/feature schemas, temperatures, rejection threshold, dependency versions, and content fingerprint.
-- `metrics.json`: fold and overall scores, per-class reports, confusion/calibration metrics, recording accuracy, smoothed metrics, split provenance, learning histories, and acceptance status.
-- `out_of_fold_predictions.csv`: every window's true activity and held-out predictions for each candidate.
-- `experiment_config.json` and `checkpoint.json`: reproducibility and resume state.
-- `report/`: a Markdown results summary, JSON/CSV tables, and PNG comparison/confusion/calibration/learning/importance charts.
-
-Evaluation outputs remain inspectable through the Python reporting modules and notebooks, not GUI pages. Existing format-version-1 Random Forest and CNN artifacts remain readable. Model files use joblib/pickle and should come from trusted sources.
-
-## Retrain the v1 hybrid on P002 and P003
+To load a saved `ExperimentConfig` JSON and emit structured progress lines:
 
 ```powershell
-python -m emg_activitynet.train_v1_transfer --data-dir data --template-model artifacts_v1/emg_activitynet_model.joblib --output-dir artifacts_v1/p002_p003_transfer
+python -m emg_activitynet.train --config artifacts_P002/experiment_config.json --json-progress
 ```
 
-This preserves the original v1 benchmark artifact. It fits the same 1,000-tree ExtraTrees and three-seed temporal network architecture on P002 and P003, using the saved v1 training settings. P004 trial 1 selects probability temperatures and the hybrid blend weight; trials 2 and 3 are evaluated separately. The output includes a compatible model, branch-level validation/test metrics, and window predictions. The `calf_raises` label in P003/P004 is mapped to `calf_raise`. Because P004 participates in calibration and all its trials are from one day, this is a patient-adapted same-day evaluation, not a test of untouched-patient generalization.
+Explicit CLI flags override `--config` values. Use `--models` to run a subset of `(feature_random_forest, cnn, enhanced_extra_trees, temporal_feature_net, hybrid_ensemble)`; `hybrid_ensemble` requires both `enhanced_extra_trees` and `temporal_feature_net`, and the acceptance gate requires both baselines. `--seed` sets three consecutive seeds `(s, s+1, s+2)`, or pass `--seeds` explicitly.
 
-The completed transfer run chose a 0.5 tree blend weight. On P004 trial 1, the hybrid scored **0.484 window macro-F1 and 6/9 correct recordings**. On trials 2–3, it scored **0.409 and 10/18**. Its ExtraTrees branch scored 0.385 and 10/18 on the test split; its temporal branch scored 0.355 and 8/18. The original P002-only v1 model scored 0.281 and 8/18 on the same recordings. The retained v2 logistic pilot scored 0.436 and 11/18. The transfer model is saved separately under `artifacts_v1/p002_p003_transfer/`.
+## Outputs and saved benchmark results
 
-## V2 cross-person pilot (filtered data)
+Each completed training run writes to its `--output-dir`:
 
-```powershell
-python -m emg_activitynet.train_v2 --data-dir data --baseline-dir artifacts_v2 --output-dir artifacts_v2/accuracy_experiment
-```
+- `emg_activitynet_model.joblib`: format-version-2 artifact with model weights/estimators, preprocessing contract, ordered class and 156-feature schemas, temperatures, 5th-percentile rejection threshold, dataset fingerprint, and dependency versions.
+- `metrics.json`: fold and overall metrics, per-class reports, confusion/calibration (`ECE`, `NLL`), recording accuracy, causally smoothed metrics, split provenance, learning histories, feature importances (when tree-based), and acceptance status.
+- `out_of_fold_predictions.csv`: per-window true label and held-out predictions/confidences for every model.
+- `experiment_config.json` and `checkpoint.json`: configuration and outer-fold resume state.
+- `report/`: `summary.md`, `metrics.json`, `model_comparison.csv`, `per_class.csv`, and five PNG charts (`model_comparison.png`, `confusion_matrix.png`, `calibration.png`, `learning_curves.png`, `feature_importance.png`).
 
-The initial v2 pilot trained on P002/P003, selected a model using P004 trial 1, and evaluated on P004 trials 2–3. Its selected logistic regression scored 0.502 validation macro-F1, 0.436 test macro-F1, and 11/18 correct test recordings. The retained pilot artifact and report are in `artifacts_v2/`.
+Format-version-1 Random Forest and CNN `.joblib` artifacts remain supported by `load_artifact()`. Only load `.joblib` files from trusted sources because `joblib`/`pickle` deserialization can execute arbitrary code.
 
-The accuracy experiment selects settings using P002↔P003 patient-held-out folds only. It compares 40 versus 156 existing features, three logistic regularization values, equal-window versus equal-recording weights, and the current ExtraTrees reference. It fits the selected recipe on both source patients and scores P004 as an exploratory target. Reports include per-recording confusion and errors, per-trial scores, `signal_audit.csv`, and `activity_signal_summary.csv`. It maps P003/P004's `calf_raises` label to `calf_raise`; raw and long-format files are excluded. A candidate replaces the retained v2 artifact only if source recording accuracy improves, P004 trials 2–3 reach at least 12/18 correct recordings, and P004 window macro-F1 does not fall below 0.436. Otherwise the candidate remains in `artifacts_v2/accuracy_experiment/`.
+### Observed per-participant runs (within-participant LOTO CV)
 
-The first accuracy experiment selected a 40-feature logistic model, but it got only 10/18 P004 recordings correct and 0.368 test macro-F1, so it was **not adopted**. The audit found no CSV label or channel-header mismatches; headers cannot verify physical electrode placement or mV calibration. All available trials for each person are from one day, and P004 has already been inspected during development. These scores cannot establish later-session or independent new-patient performance. The current GUI was not redesigned for v2.
+The three local participant runs (`artifacts_P002/`, `artifacts_P003/`, `artifacts_P004/`) all passed the submission acceptance gate (overall unsmoothed window macro-F1 and recording-level accuracy):
 
-## Predict a new recording
+| Participant | Windows | Selected Model | RF (F1 / Rec) | CNN (F1 / Rec) | ExtraTrees (F1 / Rec) | TemporalNet (F1 / Rec) | Hybrid (F1 / Rec) |
+|---|---:|---|---:|---:|---:|---:|---:|
+| `P002` | 1,275 | `hybrid_ensemble` | 0.7595 / 100% | 0.4896 / 74.1% | 0.8168 / 100% | 0.7917 / 100% | **0.8279 / 100%** |
+| `P003` | 973 | `temporal_feature_net` | 0.7460 / 100% | 0.4844 / 63.0% | 0.7779 / 100% | **0.8049 / 100%** | 0.8025 / 100% |
+| `P004` | 971 | `hybrid_ensemble` | 0.8523 / 100% | 0.5923 / 70.4% | 0.9109 / 100% | 0.8905 / 100% | **0.9110 / 100%** |
 
-Choose a trusted saved model and a new filtered CSV using **Browse recording** or paste its path. Select **Predict activity**. The result card shows the recording's predicted activity, model confidence, and acceptance status, with separate duration, model-rate, and window-count cards. Low-confidence results are explicitly marked rather than presented as accepted activities. Inference runs in the background with progress and cancellation; closing waits safely for the current batch. Changing the input, model, or sample rate clears the old result.
+## Predict a new recording and replay
 
-CSV inputs must contain four already-filtered EMG channels in mV:
+In the GUI, select a recording via **Browse recording…** (or paste its path), select a trusted `.joblib` model via **Choose model…**, and click **Predict activity**. Inference runs in a background thread with progress updates and cancellation; changing the CSV path, model, or fallback sample rate clears prior results.
+
+Inputs must provide the four filtered channels in mV:
 
 ```text
 muscle1_filtered_mV,muscle2_filtered_mV,muscle3_filtered_mV,muscle4_filtered_mV
 ```
 
-Activity/trial comments are optional for prediction. If `datetime_local` exists, timestamps determine the input sampling rate. Otherwise, enter the actual acquisition rate in the GUI (default: 1,000 Hz). Inputs are resampled to the saved model's rate. Do not upload raw EMG under filtered column names. Training still requires labelled exercise/trial metadata and timestamps.
+- Activity/trial metadata headers are optional during prediction.
+- If `datetime_local` is present, timestamps determine the input sampling rate; otherwise, the GUI's **Sampling rate if no timestamps (Hz)** spinbox is used (default `1,000 Hz`). Inputs are resampled to the saved model's rate.
+- Raw-only CSVs (`muscle1_raw_mV`–`muscle4_raw_mV` without filtered columns) are explicitly rejected.
 
-Raw-data filtering and a raw-trained model are not implemented in this GUI update. Use already-filtered measurements in the same units and channel order as the collected data. The saved model and its preprocessing have not changed.
+The workspace displays:
 
-The prediction workspace provides:
+- **Signals:** four color-coded muscle channels in mV (`display_trace()` preserves local extrema when downsampling for display without altering inference samples).
+- **Window results:** window end time, predicted activity, confidence, causally smoothed activity, and acceptance flag.
+- **Class probabilities:** horizontal percentage bars averaged across the recording or updated per window during playback.
 
-- **Signals:** four color-coded muscle channels in mV. Each channel has an independent amplitude scale; display reduction preserves local extrema without changing inference samples.
-- **Window results:** timestamps, decisions, confidence percentages, smoothed estimates, and acceptance flags for this input only.
-- **Class probabilities:** zero-based percentage bars, averaged over the recording or updated to the current window during playback.
+After prediction, optional **Play recording** / **Pause recording** / **Show full recording** controls replay windows at `0.5×`, `1×`, `2×`, or `Maximum` speed over a rolling 10-second signal view. **Export predictions…** saves the predictions CSV and summary JSON; **Save chart…** exports the signal plot as PNG.
 
-The recording result averages window probabilities and may hide changing activities; use the window results table for mixed recordings. Confidence is not measured accuracy on a fresh session.
+`low_confidence/unknown` indicates that window confidence fell below the out-of-fold 5th-percentile threshold of correct training-CV predictions; it is a confidence rejection, not verified out-of-distribution or unseen-activity detection.
 
-## Replay
+### CLI replay
 
 ```powershell
-python -m emg_activitynet.replay data/P002/emg_P002_trial3_walking_filtered.csv --model artifacts_v1/emg_activitynet_model.joblib
+python -m emg_activitynet.replay data/P002/emg_P002_trial3_walking_filtered.csv --model artifacts_P002/emg_activitynet_model.joblib
 ```
 
-This writes rolling probabilities/predictions to `artifacts_v1/replay_predictions.csv` and recording aggregation to `artifacts_v1/replay_summary.json`.
-
-After prediction in the GUI, playback is optional: use **Play recording**, pause/resume, **Show full recording**, and 0.5×/1×/2×/maximum speed. Signals show a rolling ten-second view; probabilities and table rows update as windows are revealed. This is prerecorded playback, not live sensor acquisition. The complete recording result stays visible in its separate card. **Export predictions** saves the complete predictions CSV and summary JSON. **Save chart** exports the signal plot to PNG.
-
-`low_confidence/unknown` means a known-class prediction fell below the out-of-fold fifth-percentile confidence threshold. It does not validate recognition of genuinely unseen activities.
+By default, `--model` points to `artifacts_v1/emg_activitynet_model.joblib`, `--output` writes to `artifacts_v1/replay_predictions.csv`, and `--summary` writes to `artifacts_v1/replay_summary.json`.
 
 ## Tests
 
@@ -188,9 +183,9 @@ After prediction in the GUI, playback is optional: use **Play recording**, pause
 python -m unittest discover -s tests -v
 ```
 
-The suite exercises feature schemas, sampling, dataset errors, recording leakage boundaries, calibration/inference contracts, normalization, artifacts, resume/cancellation, the Tkinter worker thread and replay, chart units, and user accounts. GUI tests create a hidden Tk window and are skipped when no display is available.
+The test suite covers user accounts (`test_accounts.py`), metadata/window/feature schemas (`test_data_pipeline.py`), leakage boundaries, resampling, checkpoint resume, cancellation, and packet timing repairs (`test_experiment.py`), the Tkinter GUI worker and replay (`test_gui.py`), artifact serialization (`test_models.py`), and the confidence-rejection contract (`test_replay.py`). GUI tests require an active display and are skipped automatically when no display is available.
 
-After a submission run, validate its saved acceptance gate and replay:
+To also run `SubmissionAcceptanceTests` (which specifically validates `artifacts_v1/metrics.json` and `artifacts_v1/emg_activitynet_model.joblib`):
 
 ```powershell
 $env:EMG_RUN_SUBMISSION_TEST = '1'
@@ -199,6 +194,4 @@ python -m unittest discover -s tests -v
 
 ## Scientific limits
 
-The experiment is a within-person, across-trial proof of concept. Overlapping windows are correlated, and three trials from one participant cannot establish population performance or statistical significance. Model-family selection uses outer CV scores; independent future sessions are needed for confirmation. Replaying the final model on one of its training recordings is a functional demonstration; use out-of-fold scores for performance claims.
-
-See [docs/SUBMISSION.md](docs/SUBMISSION.md) for the observed benchmark, viva/demo sequence, and submission checklist.
+Each experiment evaluates within-participant generalization across three trials collected in a single session. Overlapping windows (1.0 s window, 0.5 s hop) are correlated, and three trials per activity cannot establish population-level generalization or statistical significance. Model-family selection uses outer CV scores; independent future sessions and unseen participants are required for external validation. Replaying a deployed model on a recording included in its final refit demonstrates functionality rather than independent test accuracy.
